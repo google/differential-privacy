@@ -18,13 +18,13 @@
 #ifndef DIFFERENTIAL_PRIVACY_BASE_TESTING_PROTO_MATCHERS_H_
 #define DIFFERENTIAL_PRIVACY_BASE_TESTING_PROTO_MATCHERS_H_
 
-#include "google/protobuf/message.h"
-#include "google/protobuf/text_format.h"
-#include "google/protobuf/util/message_differencer.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
+#include "google/protobuf/message.h"
+#include "google/protobuf/text_format.h"
+#include "google/protobuf/util/message_differencer.h"
 
 namespace differential_privacy {
 namespace base {

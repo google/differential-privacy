@@ -16,12 +16,12 @@
 
 #include "testing/statistical_tests_utils.h"
 
-#include "google/protobuf/text_format.h"
 #include "base/testing/proto_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "algorithms/util.h"
 #include "proto/testing/statistical_tests.pb.h"
+#include "google/protobuf/text_format.h"
 
 namespace differential_privacy::testing {
 namespace {

@@ -20,8 +20,8 @@
 #include <cmath>
 #include <cstdint>
 
-#include "google/protobuf/repeated_field.h"
 #include "proto/util.h"
+#include "google/protobuf/repeated_field.h"
 
 namespace differential_privacy {
 namespace base {

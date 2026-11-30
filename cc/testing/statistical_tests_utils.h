@@ -21,12 +21,12 @@
 #include <functional>
 #include <iostream>
 
-#include "google/protobuf/text_format.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "algorithms/rand.h"
+#include "google/protobuf/text_format.h"
 
 namespace differential_privacy::testing {
 
