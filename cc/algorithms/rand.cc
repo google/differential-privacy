@@ -17,17 +17,15 @@
 #include "algorithms/rand.h"
 
 #include <cfloat>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <vector>
 
-#include "absl/base/const_init.h"
 #include "absl/base/optimization.h"
-#include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/numeric/bits.h"
-#include "absl/synchronization/mutex.h"
 #include "openssl/rand.h"
 
 namespace differential_privacy {
@@ -42,7 +40,44 @@ static_assert(sizeof(double) == sizeof(uint64_t) &&
 const constexpr int kMantDigits = DBL_MANT_DIG - 1;
 const constexpr uint64_t kMantissaMask = (uint64_t{1} << kMantDigits) - 1ULL;
 
-ABSL_CONST_INIT absl::Mutex global_mutex(absl::kConstInit);
+constexpr size_t kThreadLocalBufferSize = 16384;
+
+class RandomByteBuffer {
+ public:
+  explicit RandomByteBuffer(size_t buffer_size)
+      : current_index_(buffer_size), buffer_(buffer_size) {
+    CHECK_GE(buffer_size, sizeof(SecureURBG::result_type));
+  }
+
+  RandomByteBuffer(const RandomByteBuffer&) = delete;
+  RandomByteBuffer& operator=(const RandomByteBuffer&) = delete;
+
+  SecureURBG::result_type Next() {
+    if (current_index_ + sizeof(SecureURBG::result_type) > buffer_.size()) {
+      RefreshBuffer();
+    }
+    size_t old_index = current_index_;
+    current_index_ += sizeof(SecureURBG::result_type);
+    SecureURBG::result_type result;
+    std::memcpy(&result, buffer_.data() + old_index,
+                sizeof(SecureURBG::result_type));
+    return result;
+  }
+
+ private:
+  void RefreshBuffer() {
+    const int one_on_success = RAND_bytes(buffer_.data(), buffer_.size());
+    CHECK(one_on_success == 1)
+        << "Error during buffer refresh: OpenSSL's RAND_byte is expected to "
+           "return 1 on success, but returned "
+        << one_on_success;
+    current_index_ = 0;
+  }
+
+  // The current index in the cache.
+  size_t current_index_;
+  std::vector<uint8_t> buffer_;
+};
 }  // namespace
 
 double UniformDouble() {
@@ -86,33 +121,12 @@ uint64_t Geometric() {
 }
 
 SecureURBG& SecureURBG::GetInstance() {
-
-  static auto* kInstance = new SecureURBG;
-  return *kInstance;
+  static SecureURBG instance;
+  return instance;
 }
 
 SecureURBG::result_type SecureURBG::operator()() {
-  absl::WriterMutexLock lock(mutex_);
-  if (current_index_ + sizeof(result_type) > kBufferSize) {
-    RefreshBuffer();
-  }
-  int old_index = current_index_;
-  current_index_ += sizeof(result_type);
-  result_type result;
-  std::memcpy(&result, buffer_ + old_index, sizeof(result_type));
-  return result;
-}
-
-void SecureURBG::RefreshBuffer() {
-  int one_on_success = 0;
-  {
-    absl::MutexLock lock(global_mutex);
-    one_on_success = RAND_bytes(buffer_, kBufferSize);
-  }
-  CHECK(one_on_success == 1)
-      << "Error during buffer refresh: OpenSSL's RAND_byte is expected to "
-         "return 1 on success, but returned "
-      << one_on_success;
-  current_index_ = 0;
+  thread_local RandomByteBuffer buffer(kThreadLocalBufferSize);
+  return buffer.Next();
 }
 }  // namespace differential_privacy

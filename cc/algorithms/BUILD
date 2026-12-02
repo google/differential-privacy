@@ -672,10 +672,8 @@ cc_library(
     deps = [
         "@boringssl//:crypto",
         "@com_google_absl//absl/base:core_headers",
-        "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/numeric:bits",
-        "@com_google_absl//absl/synchronization",
     ],
 )
 

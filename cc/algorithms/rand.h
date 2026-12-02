@@ -20,9 +20,6 @@
 #include <cstdint>
 #include <limits>
 
-#include "absl/base/thread_annotations.h"
-#include "absl/synchronization/mutex.h"
-
 namespace differential_privacy {
 
 // Generates a double-valued random number of Uniform[0, 1). This has the same
@@ -34,10 +31,17 @@ double UniformDouble();
 // parameter 0.5. Will not exceed 1025.
 uint64_t Geometric();
 
+// Cryptographically secure uniform random bit generator.
+// SecureURBG is a stateless, thread-safe singleton backed by a per-thread
+// random byte buffer, so references returned by GetInstance() may be safely
+// shared across threads and fibers.
 class SecureURBG {
  public:
   using result_type = uint64_t;
   static SecureURBG& GetInstance();
+
+  SecureURBG(const SecureURBG&) = delete;
+  SecureURBG& operator=(const SecureURBG&) = delete;
 
   static constexpr result_type(min)() {
     return (std::numeric_limits<result_type>::min)();
@@ -45,19 +49,11 @@ class SecureURBG {
   static constexpr result_type(max)() {
     return (std::numeric_limits<result_type>::max)();
   }
-  result_type operator()() ABSL_LOCKS_EXCLUDED(mutex_);
+  result_type operator()();
 
  private:
-  SecureURBG() { buffer_ = new uint8_t[kBufferSize]; }
-  ~SecureURBG() { delete[] buffer_; }
-  // Refresh the cache with new random bytes.
-  void RefreshBuffer() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mutex_);
-
-  static constexpr int kBufferSize = 65536;
-  // The current index in the cache.
-  int current_index_ ABSL_GUARDED_BY(mutex_) = kBufferSize;
-  uint8_t* buffer_ ABSL_GUARDED_BY(mutex_);
-  absl::Mutex mutex_;
+  constexpr SecureURBG() = default;
+  ~SecureURBG() = default;
 };
 }  // namespace differential_privacy
 

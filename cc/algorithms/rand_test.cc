@@ -16,9 +16,10 @@
 
 #include "algorithms/rand.h"
 
+#include <cmath>
 #include <numeric>
+#include <vector>
 
-#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace differential_privacy {
@@ -27,10 +28,8 @@ const int sample_size = 1000000;
 const double tolerance = 0.01;
 
 // This test asserts the mean and variance of the samples.
-class RandTest : public ::testing::Test,
-                 public testing::WithParamInterface<bool> {
+class RandTest : public ::testing::Test {
  public:
-
   template <typename T>
   static void MeanAndVar(T (*rng)(), double* mean, double* var) {
     std::vector<T> samples(sample_size);
@@ -56,13 +55,11 @@ class RandTest : public ::testing::Test,
   }
 };
 
-INSTANTIATE_TEST_SUITE_P(EnableDefaultDenyDelay, RandTest, testing::Bool());
-
-TEST_P(RandTest, UniformDouble) {
+TEST_F(RandTest, UniformDouble) {
   RunTest(UniformDouble, /*expected_mean=*/0.5, /*expected_var=*/1.0 / 12.0);
 }
 
-TEST_P(RandTest, Geometric) {
+TEST_F(RandTest, Geometric) {
   RunTest(Geometric, /*expected_mean=*/2, /*expected_var=*/2);
 }
 
