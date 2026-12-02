@@ -21,7 +21,9 @@ import com.google.privacy.differentialprivacy.pipelinedp4j.core.FrameworkCollect
 import com.google.privacy.differentialprivacy.pipelinedp4j.core.FrameworkTable
 
 /** An implementation of [FrameworkTable], which runs all operations locally. */
-class LocalTable<K, V>(val data: Sequence<Pair<K, V>>) : FrameworkTable<K, V> {
+class LocalTable<K, V>(data: Sequence<Pair<K, V>>) : FrameworkTable<K, V> {
+  val data: Sequence<Pair<K, V>> = data.asReiterableLazy()
+
   override val keysEncoder = object : Encoder<K> {}
 
   override val valuesEncoder = object : Encoder<V> {}

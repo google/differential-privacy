@@ -35,6 +35,7 @@ import com.google.privacy.differentialprivacy.pipelinedp4j.local.createLocalEngi
 import com.google.privacy.differentialprivacy.pipelinedp4j.proto.DpAggregates
 import com.google.privacy.differentialprivacy.pipelinedp4j.proto.dpAggregates
 import com.google.testing.junit.testparameterinjector.TestParameterInjector
+import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -274,6 +275,78 @@ class EndToEndTest {
       .isNotEqualTo(dpAggregatesAnotherRun.data.toMap()["US"]!!.sum)
     assertThat(dpAggregates.data.toMap()["US"]!!.privacyIdCount)
       .isNotEqualTo(dpAggregatesAnotherRun.data.toMap()["US"]!!.privacyIdCount)
+  }
+
+  @Test
+  fun aggregate_iteratedMultipleTimes_returnsIdenticalNoisyResults() {
+    val inputData =
+      LocalCollection(sequenceOf(TestDataRow("Alice", "US", 1.0), TestDataRow("Bob", "US", 2.0)))
+    val publicPartitions = LocalCollection(sequenceOf("US"))
+    val dpEngine = DpEngine.createLocalEngine(DpEngineBudgetSpec(TotalBudget(1.0, 1e-5)))
+    val params =
+      AggregationParams(
+        metrics =
+          ImmutableList.of(
+            MetricDefinition(COUNT),
+            MetricDefinition(SUM),
+            MetricDefinition(PRIVACY_ID_COUNT),
+          ),
+        noiseKind = GAUSSIAN,
+        maxPartitionsContributed = 1,
+        maxContributionsPerPartition = 1,
+        minTotalValue = -5.0,
+        maxTotalValue = 5.0,
+      )
+
+    val dpAggregates =
+      dpEngine.aggregate(inputData, params, testDataExtractors, publicPartitions)
+        as LocalTable<String, DpAggregates>
+    dpEngine.done()
+
+    val firstResult = dpAggregates.data.toList()
+    val secondResult = dpAggregates.data.toList()
+    assertThat(secondResult).isEqualTo(firstResult)
+  }
+
+  @Test
+  fun selectPartitions_iteratedMultipleTimes_returnsIdenticalPartitions() {
+    // Use 50 partitions with 1 privacy unit each and delta = 0.5 so partition selection is random.
+    val inputData =
+      LocalCollection((1..50).map { TestDataRow("PrivacyId$it", "Partition$it", 1.0) }.asSequence())
+    val dpEngine = DpEngine.createLocalEngine(DpEngineBudgetSpec(TotalBudget(1.0, 0.5)))
+    val params = SelectPartitionsParams(maxPartitionsContributed = 1)
+
+    val selectedPartitions =
+      dpEngine.selectPartitions(inputData, params, testDataExtractors) as LocalCollection<String>
+    dpEngine.done()
+
+    val firstResult = selectedPartitions.data.toList()
+    val secondResult = selectedPartitions.data.toList()
+    assertThat(secondResult).isEqualTo(firstResult)
+  }
+
+  @Test
+  fun aggregate_accessedBeforeDone_throwsAndSucceedsAfterDone() {
+    val inputData = LocalCollection(sequenceOf(TestDataRow("Alice", "US", 1.0)))
+    val publicPartitions = LocalCollection(sequenceOf("US"))
+    val dpEngine = DpEngine.createLocalEngine(LARGE_BUDGET_SPEC)
+    val params =
+      AggregationParams(
+        metrics = ImmutableList.of(MetricDefinition(COUNT)),
+        noiseKind = LAPLACE,
+        maxPartitionsContributed = 1,
+        maxContributionsPerPartition = 1,
+      )
+
+    val dpAggregates =
+      dpEngine.aggregate(inputData, params, testDataExtractors, publicPartitions)
+        as LocalTable<String, DpAggregates>
+
+    assertFailsWith<IllegalStateException> { dpAggregates.data.toList() }
+
+    dpEngine.done()
+    val result = dpAggregates.data.toMap()["US"]!!
+    assertThat(result.count).isWithin(1e-1).of(1.0)
   }
 
   companion object {

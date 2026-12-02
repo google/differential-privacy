@@ -21,5 +21,9 @@ import org.junit.runners.Suite
 
 /** Provides a list of JUnit test classes to Bazel. When creating a new test class, add it here. */
 @RunWith(Suite::class)
-@Suite.SuiteClasses(LocalCollectionTest::class, LocalTableTest::class)
+@Suite.SuiteClasses(
+  LocalCollectionTest::class,
+  LocalTableTest::class,
+  ReiterableLazySequenceTest::class,
+)
 class LocalFrameworkTests {}

@@ -1488,6 +1488,96 @@ class LocalApiTest {
     assertEquals(result, expected)
   }
 
+  @Test
+  fun run_iteratedMultipleTimes_returnsIdenticalNoisyResults() {
+    val data = createInputData((0 until 100).map { TestDataRow("group1", "pid$it", 1.0) })
+    val publicGroups = createPublicGroups(listOf("group1"))
+    val result: Sequence<QueryPerGroupResult<String>> =
+      LocalQueryBuilder.from(
+          data,
+          { it.privacyUnit },
+          ContributionBoundingLevel.DATASET_LEVEL(
+            maxGroupsContributed = 1,
+            maxContributionsPerGroup = 1,
+          ),
+        )
+        .groupBy({ it.groupKey }, GroupsType.PublicGroups.create(publicGroups))
+        .count("cnt")
+        .build(TotalBudget(epsilon = 1.0), NoiseKind.LAPLACE)
+        .run()
+
+    val firstCount = result.first().valueAggregationResults["cnt"]!!
+    val subsequentCounts = (1..50).map { result.first().valueAggregationResults["cnt"]!! }
+
+    assertThat(subsequentCounts.distinct()).containsExactly(firstCount)
+  }
+
+  @Test
+  fun run_privateGroups_multipleValueAggregations_sharesPartitionSelectionWithoutCrashing() {
+    val bounds = ContributionBounds(totalValueBounds = Bounds(minValue = 0.0, maxValue = 1.0))
+
+    // Repeat with borderline partition selection probability (delta = 0.05) to catch any
+    // inconsistent re-evaluation between runs (GitHub issue #501).
+    repeat(200) {
+      val result: List<QueryPerGroupResult<String>> =
+        LocalQueryBuilder.from(
+            listOf(TestDataRow("group1", "pid1", 1.0, 1.0)),
+            { it.privacyUnit },
+            ContributionBoundingLevel.DATASET_LEVEL(
+              maxGroupsContributed = 1,
+              maxContributionsPerGroup = 1,
+            ),
+          )
+          .groupBy({ it.groupKey }, GroupsType.PrivateGroups())
+          .aggregateValue({ it.value }, ValueAggregationsBuilder().sum("a"), bounds)
+          .aggregateValue({ it.anotherValue }, ValueAggregationsBuilder().sum("b"), bounds)
+          .build(TotalBudget(epsilon = 1.0, delta = 0.05), NoiseKind.LAPLACE)
+          .run()
+          .toList()
+
+      for (groupResult in result) {
+        assertThat(groupResult.valueAggregationResults.keys).containsExactly("a", "b")
+      }
+    }
+  }
+
+  @Test
+  fun run_oneShotInputAndPublicGroupsSequences_multipleAggregations_succeeds() {
+    val data =
+      sequenceOf(TestDataRow("group1", "pid1", 1.0, 2.0), TestDataRow("group1", "pid2", 2.0, 3.0))
+        .constrainOnce()
+    val publicGroups = sequenceOf("group1").constrainOnce()
+    val bounds = ContributionBounds(totalValueBounds = Bounds(minValue = 0.0, maxValue = 5.0))
+
+    val result =
+      LocalQueryBuilder.from(
+          data,
+          { it.privacyUnit },
+          ContributionBoundingLevel.DATASET_LEVEL(
+            maxGroupsContributed = 1,
+            maxContributionsPerGroup = 1,
+          ),
+        )
+        .groupBy({ it.groupKey }, GroupsType.PublicGroups.create(publicGroups))
+        .aggregateValue({ it.value }, ValueAggregationsBuilder().sum("sumA"), bounds)
+        .aggregateValue({ it.anotherValue }, ValueAggregationsBuilder().sum("sumB"), bounds)
+        .build(TotalBudget(epsilon = 1000.0), NoiseKind.LAPLACE)
+        .run()
+
+    val expected =
+      listOf(
+        QueryPerGroupResultWithTolerance(
+          "group1",
+          mapOf(
+            "sumA" to DoubleWithTolerance(value = 3.0, tolerance = 0.5),
+            "sumB" to DoubleWithTolerance(value = 5.0, tolerance = 0.5),
+          ),
+          vectorAggregationResults = mapOf(),
+        )
+      )
+    assertEquals(result, expected)
+  }
+
   private fun createEmptyInputData() = createInputData(listOf())
 
   private fun createInputData(data: List<TestDataRow>) = data.asSequence()

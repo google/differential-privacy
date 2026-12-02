@@ -263,4 +263,52 @@ class LocalTableTest {
     assertThat(resultData.filter { it.first == "two" }[0].second.toList().size).isEqualTo(3)
     assertThat(resultData.filter { it.first == "three" }[0].second.toList().size).isEqualTo(2)
   }
+
+  @Test
+  fun mapValues_iteratedMultipleTimes_evaluatesMapFnOnce() {
+    var invocationCount = 0
+    val localTable = LocalTable(sequenceOf("a" to 1, "b" to 2))
+    val result =
+      localTable.mapValues("Test", ENCODER_FACTORY.ints()) { _, v ->
+        invocationCount++
+        v * 10
+      } as LocalTable<String, Int>
+
+    assertThat(result.data.toList()).containsExactly("a" to 10, "b" to 20).inOrder()
+    assertThat(result.data.toList()).containsExactly("a" to 10, "b" to 20).inOrder()
+    assertThat(invocationCount).isEqualTo(2)
+  }
+
+  @Test
+  fun samplePerKey_iteratedMultipleTimes_returnsSameSample() {
+    val localTable = LocalTable((1..100).map { "key" to it }.asSequence())
+    val result: LocalTable<String, Iterable<Int>> = localTable.samplePerKey("Test", 10)
+
+    val firstIteration = result.data.toList()
+    val secondIteration = result.data.toList()
+
+    assertThat(secondIteration).isEqualTo(firstIteration)
+  }
+
+  @Test
+  fun filterKeys_iteratedMultipleTimes_evaluatesAllowedKeysOnce(
+    @TestParameter unbalancedKeys: Boolean
+  ) {
+    var allowedKeysEvaluationCount = 0
+    val localTable = LocalTable(sequenceOf("one" to 1, "two" to 2))
+    val allowedKeys =
+      LocalCollection(
+        sequence {
+          allowedKeysEvaluationCount++
+          yield("two")
+        }
+      )
+
+    val result =
+      localTable.filterKeys("Test", allowedKeys, unbalancedKeys) as LocalTable<String, Int>
+
+    assertThat(result.data.toList()).containsExactly("two" to 2)
+    assertThat(result.data.toList()).containsExactly("two" to 2)
+    assertThat(allowedKeysEvaluationCount).isEqualTo(1)
+  }
 }

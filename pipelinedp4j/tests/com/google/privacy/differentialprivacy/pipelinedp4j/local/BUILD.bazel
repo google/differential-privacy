@@ -19,12 +19,13 @@ kt_jvm_test(
     srcs = glob(
         ["*.kt"],
     ),
+    associates = ["//main/com/google/privacy/differentialprivacy/pipelinedp4j/local:local_collections"],
     test_class = "com.google.privacy.differentialprivacy.pipelinedp4j.local.LocalFrameworkTests",
     deps = [
-        "//main/com/google/privacy/differentialprivacy/pipelinedp4j/local:local_collections",
         "//main/com/google/privacy/differentialprivacy/pipelinedp4j/local:local_encoders",
         "@maven//:com_google_testparameterinjector_test_parameter_injector",
         "@maven//:com_google_truth_truth",
         "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlin_kotlin_test",
     ],
 )

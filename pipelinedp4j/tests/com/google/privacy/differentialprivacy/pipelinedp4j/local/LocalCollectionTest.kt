@@ -70,4 +70,27 @@ class LocalCollectionTest {
 
     assertThat(result.data.asIterable()).containsExactly(Pair("1", 1))
   }
+
+  @Test
+  fun map_iteratedMultipleTimes_evaluatesMapFnOnce() {
+    var invocationCount = 0
+    val localCollection = LocalCollection(sequenceOf(1, 2))
+    val result =
+      localCollection.map("Test", ENCODER_FACTORY.ints()) { v ->
+        invocationCount++
+        v * 10
+      } as LocalCollection<Int>
+
+    assertThat(result.data.toList()).containsExactly(10, 20).inOrder()
+    assertThat(result.data.toList()).containsExactly(10, 20).inOrder()
+    assertThat(invocationCount).isEqualTo(2)
+  }
+
+  @Test
+  fun oneShotInputSequence_canBeIteratedMultipleTimes() {
+    val localCollection = LocalCollection(sequenceOf(1, 2, 3).constrainOnce())
+
+    assertThat(localCollection.data.toList()).containsExactly(1, 2, 3).inOrder()
+    assertThat(localCollection.data.toList()).containsExactly(1, 2, 3).inOrder()
+  }
 }

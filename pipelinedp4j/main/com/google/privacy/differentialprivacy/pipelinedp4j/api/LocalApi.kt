@@ -228,24 +228,29 @@ internal constructor(
     noiseKind,
   ) {
   override fun run(testMode: TestMode): Sequence<QueryPerGroupResult<GroupKeysT>> {
-    val localResult =
-      (runWithDpEngine(testMode) as LocalFrameworkTable<GroupKeysT, DpAggregates>).data
+    val localResult = runWithDpEngine(testMode) as LocalFrameworkTable<GroupKeysT, DpAggregates>
     val mapToResultFn =
       createConvertDpAggregatesToQueryPerGroupResultFn(
         aggregations.outputColumnNamesWithMetricTypes(),
         aggregations.outputColumnNameToFeatureIdMap(),
       )
-    return localResult.map(mapToResultFn)
+    val result =
+      localResult.map(
+        "convertDpAggregatesToQueryPerGroupResult",
+        LocalEncoderFactory().encoderForArbitraryType(),
+        mapToResultFn,
+      ) as LocalFrameworkCollection<QueryPerGroupResult<GroupKeysT>>
+    return result.data
   }
 
   private fun createConvertDpAggregatesToQueryPerGroupResultFn(
     outputColumnNamesWithMetricTypes: List<Pair<String, MetricType>>,
     outputColumnNameToFeatureIdMap: Map<String, String>,
-  ): (Pair<GroupKeysT, DpAggregates>) -> QueryPerGroupResult<GroupKeysT> {
-    return { perGroupAggregates: Pair<GroupKeysT, DpAggregates> ->
+  ): (GroupKeysT, DpAggregates) -> QueryPerGroupResult<GroupKeysT> {
+    return { groupKey: GroupKeysT, dpAggregates: DpAggregates ->
       QueryPerGroupResult.create(
-        groupKey = perGroupAggregates.first,
-        dpAggregates = perGroupAggregates.second,
+        groupKey = groupKey,
+        dpAggregates = dpAggregates,
         outputColumnNamesWithMetricTypes,
         outputColumnNameToFeatureIdMap,
       )

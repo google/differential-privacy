@@ -21,7 +21,9 @@ import com.google.privacy.differentialprivacy.pipelinedp4j.core.FrameworkCollect
 import com.google.privacy.differentialprivacy.pipelinedp4j.core.FrameworkTable
 
 /** An implementation of [FrameworkCollection], which runs all operations locally. */
-class LocalCollection<T>(val data: Sequence<T>) : FrameworkCollection<T> {
+class LocalCollection<T>(data: Sequence<T>) : FrameworkCollection<T> {
+  val data: Sequence<T> = data.asReiterableLazy()
+
   override val elementsEncoder = object : Encoder<T> {}
 
   override fun distinct(stageName: String) = LocalCollection<T>(data.distinct())

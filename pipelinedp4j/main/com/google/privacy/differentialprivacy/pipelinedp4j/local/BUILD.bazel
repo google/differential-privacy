@@ -43,6 +43,7 @@ kt_jvm_library(
     srcs = [
         "LocalCollection.kt",
         "LocalTable.kt",
+        "ReiterableLazySequence.kt",
     ],
     deps = [
         "//main/com/google/privacy/differentialprivacy/pipelinedp4j/core:encoders",
