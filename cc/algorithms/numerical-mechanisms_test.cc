@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -1260,6 +1261,245 @@ TEST(NumericalMechanismTest, AddNoiseReturnsNegativeValuesForUnsignedInt) {
   }
 
   EXPECT_THAT(results, Contains(Lt(0)));
+}
+
+uint64_t DoubleToBits(double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(double));
+  return bits;
+}
+
+// Regression test for premature int64_t -> double conversion of binomial noise
+// before adding to x.
+//
+// With l2_sensitivity = 1.0, epsilon = 1.0, delta = 1e-5, we get sigma ~= 3.73
+// and granularity r = 2^-54, so the unscaled integer sample has stddev ~=
+// 2^55.9 (> 2^53, exceeding a double's 53-bit significand).
+//
+// Consider outputs y in (-1, 0), where IEEE-754 double ULP is at most 2^-53
+// (specifically 2^-53 = 2r on (-1, -0.5) and 2^-54 = r on (-0.5, -0.25)):
+// - For x = 0.0, landing in (-0.5, -0.25) uses |sample_int| in (2^52, 2^53),
+//   matching the output ULP so the mantissa LSB of y is 1 with probability 1/2
+//   (and on (-1, -0.5), where ULP = 2r, round-to-nearest-even yields odd
+//   mantissa LSB with probability 1/4).
+// - For x = 1.0, landing in (-1, 0) requires noise in (-2, -1), i.e.,
+//   |sample_int| in (2^54, 2^55). Casting sample_int to double first drops its
+//   bottom 2 bits, rounding noise to a multiple of 4r = 2^-52. Adding 1.0 then
+//   yields only multiples of 2^-52, so the mantissa LSB of y in (-1, 0) would
+//   deterministically be 0 — distinguishing x = 0.0 from x = 1.0.
+//
+// Performing i_x + sample_int on the integer grid before converting to double
+// cancels the leading bits first, preserving the expected conditional parity
+// probabilities for both inputs.
+TEST(NumericalMechanismsTest,
+     GaussianAddDoubleNoisePreservesLowBitsInNegativeUnitInterval) {
+  absl::StatusOr<std::unique_ptr<NumericalMechanism>> mechanism =
+      GaussianMechanism::Builder()
+          .SetL2Sensitivity(1.0)
+          .SetEpsilon(1.0)
+          .SetDelta(1e-5)
+          .Build();
+  ASSERT_OK(mechanism);
+
+  const double inv_granularity = std::ldexp(1.0, 54);
+  for (const double x : {0.0, 1.0}) {
+    int total_in_neg_half = 0;
+    int odd_grid_in_neg_half = 0;
+    int total_in_neg_half_to_quarter = 0;
+    int odd_lsb_in_neg_half_to_quarter = 0;
+    int total_in_neg_one_to_half = 0;
+    int odd_lsb_in_neg_one_to_half = 0;
+    for (int i = 0; i < kSmallNumSamples; ++i) {
+      const double y = (*mechanism)->AddNoise(x);
+      if (y > -0.5 && y < 0.0) {
+        const double scaled = y * inv_granularity;
+        ASSERT_EQ(std::trunc(scaled), scaled);
+        ++total_in_neg_half;
+        if ((static_cast<int64_t>(scaled) & 1LL) != 0) {
+          ++odd_grid_in_neg_half;
+        }
+        if (y < -0.25) {
+          ++total_in_neg_half_to_quarter;
+          if ((DoubleToBits(y) & 1ULL) != 0) {
+            ++odd_lsb_in_neg_half_to_quarter;
+          }
+        }
+      } else if (y > -1.0 && y < -0.5) {
+        ++total_in_neg_one_to_half;
+        if ((DoubleToBits(y) & 1ULL) != 0) {
+          ++odd_lsb_in_neg_one_to_half;
+        }
+      }
+    }
+    // Using a 5-sigma binomial tolerance keeps per-check false rejection below
+    // 6e-7.
+    ASSERT_GE(total_in_neg_half, 100);
+    EXPECT_THAT(static_cast<double>(odd_grid_in_neg_half) / total_in_neg_half,
+                DoubleNear(0.5, 5.0 * std::sqrt(0.25 / total_in_neg_half)));
+    ASSERT_GE(total_in_neg_half_to_quarter, 100);
+    EXPECT_THAT(
+        static_cast<double>(odd_lsb_in_neg_half_to_quarter) /
+            total_in_neg_half_to_quarter,
+        DoubleNear(0.5, 5.0 * std::sqrt(0.25 / total_in_neg_half_to_quarter)));
+    ASSERT_GE(total_in_neg_one_to_half, 100);
+    EXPECT_THAT(static_cast<double>(odd_lsb_in_neg_one_to_half) /
+                    total_in_neg_one_to_half,
+                DoubleNear(0.25, 5.0 * std::sqrt(0.25 * 0.75 /
+                                                 total_in_neg_one_to_half)));
+  }
+}
+
+struct GranularNoiseCase {
+  std::string test_name;
+  double x;
+  int64_t sample_int;
+  double granularity;
+  double expected;
+};
+
+class AddGranularNoiseToDoubleTest
+    : public ::testing::TestWithParam<GranularNoiseCase> {};
+
+TEST_P(AddGranularNoiseToDoubleTest, ComputesExactSingleRoundedResult) {
+  const GranularNoiseCase& tc = GetParam();
+  const double got =
+      internal::AddGranularNoiseToDouble(tc.x, tc.sample_int, tc.granularity);
+  EXPECT_EQ(DoubleToBits(got), DoubleToBits(tc.expected))
+      << "x=" << tc.x << ", sample_int=" << tc.sample_int
+      << ", granularity=" << tc.granularity << ", got=" << got
+      << ", expected=" << tc.expected;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ExactLatticeAndStickyRounding, AddGranularNoiseToDoubleTest,
+    ::testing::Values(
+        // Unit-interval cancellation: preserves lowest granularity bit where
+        // premature double conversion of sample_int would yield 0.0.
+        GranularNoiseCase{"UnitIntervalCancellation", 1.0, 1LL - (1LL << 54),
+                          std::ldexp(1.0, -54), std::ldexp(1.0, -54)},
+        GranularNoiseCase{"UnitIntervalOddMultiple", 1.0, 3LL - (1LL << 54),
+                          std::ldexp(1.0, -54), 3.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"NegativeUnitIntervalCancellation", -1.0,
+                          (1LL << 54) - 1LL, std::ldexp(1.0, -54),
+                          -std::ldexp(1.0, -54)},
+        // Input rounding before addition (non-ties and ties toward +Inf).
+        GranularNoiseCase{"NonGridAlignedRoundsUp", 0.75 * std::ldexp(1.0, -54),
+                          10LL, std::ldexp(1.0, -54),
+                          11.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"NegativeNonGridAlignedRoundsDown",
+                          -0.75 * std::ldexp(1.0, -54), 10LL,
+                          std::ldexp(1.0, -54), 9.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"PositiveHalfGranularityRoundsUp",
+                          0.5 * std::ldexp(1.0, -54), 10LL,
+                          std::ldexp(1.0, -54), 11.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"NegativeHalfGranularityRoundsTowardPlusInf",
+                          -0.5 * std::ldexp(1.0, -54), 10LL,
+                          std::ldexp(1.0, -54), 10.0 * std::ldexp(1.0, -54)},
+        // Fast-path upper boundary (exp_x - exp_g == 61).
+        GranularNoiseCase{
+            "FastPathBoundaryExpDiff61AboveMidpoint", 128.0,
+            (1LL << 56) + 257LL, std::ldexp(1.0, -54),
+            std::nextafter(132.0, std::numeric_limits<double>::infinity())},
+        GranularNoiseCase{"FastPathMaxInBinade61BelowMidpoint",
+                          std::nextafter(256.0, 0.0), (1LL << 59) + 513LL,
+                          std::ldexp(1.0, -54), 288.0},
+        GranularNoiseCase{
+            "FastPathMaxInBinade61AboveMidpoint", std::nextafter(256.0, 0.0),
+            (1LL << 59) + 1025LL, std::ldexp(1.0, -54),
+            std::nextafter(288.0, std::numeric_limits<double>::infinity())},
+        GranularNoiseCase{"FastPathMaxInBinade61MaxSampleCeiling",
+                          std::nextafter(256.0, 0.0), (1LL << 60) - 1LL,
+                          std::ldexp(1.0, -54), std::nextafter(320.0, 0.0)},
+        // Huge-input path (exp_x - exp_g == 62, x = 256.0 = 2^62 * r), same
+        // sign: ULP = 1024 * r, midpoint = 512 * r.
+        GranularNoiseCase{
+            "HugeSameSignAboveMidpointAvoidsDoubleRounding", 256.0,
+            (1LL << 56) + 516LL, std::ldexp(1.0, -54),
+            std::nextafter(260.0, std::numeric_limits<double>::infinity())},
+        GranularNoiseCase{"HugeSameSignExactMidpointEvenTiesDown", 256.0,
+                          (1LL << 56) + 512LL, std::ldexp(1.0, -54), 260.0},
+        GranularNoiseCase{"HugeSameSignBelowMidpoint", 256.0,
+                          (1LL << 56) + 511LL, std::ldexp(1.0, -54), 260.0},
+        GranularNoiseCase{"HugeSameSignExactMidpointOddTiesUp", 256.0,
+                          (1LL << 56) + 1536LL, std::ldexp(1.0, -54),
+                          260.0 + 2048.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{
+            "HugeSameSignBelowMidpointOddLower", 256.0, (1LL << 56) + 1535LL,
+            std::ldexp(1.0, -54),
+            std::nextafter(260.0, std::numeric_limits<double>::infinity())},
+        GranularNoiseCase{
+            "HugeSameSignNearMaxSample", 256.0, (1LL << 59) + 520LL,
+            std::ldexp(1.0, -54),
+            std::nextafter(288.0, std::numeric_limits<double>::infinity())},
+        GranularNoiseCase{"HugeSameSignMaxSampleCeiling", 256.0,
+                          (1LL << 60) - 1LL, std::ldexp(1.0, -54), 320.0},
+        // Huge-input path (exp_x - exp_g == 62), opposite-sign cancellation
+        // into (2^61, 2^62): ULP = 512 * r, midpoint = 256 * r.
+        GranularNoiseCase{"HugeOppositeSignAboveMidpointAvoidsDoubleRounding",
+                          256.0, -((1LL << 56) + 767LL), std::ldexp(1.0, -54),
+                          std::nextafter(252.0, 0.0)},
+        GranularNoiseCase{"HugeOppositeSignExactMidpointTiesToEven", 256.0,
+                          -((1LL << 56) + 768LL), std::ldexp(1.0, -54),
+                          252.0 - 1024.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"HugeOppositeSignBelowMidpoint", 256.0,
+                          -((1LL << 56) + 769LL), std::ldexp(1.0, -54),
+                          252.0 - 1024.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"HugeOppositeSignSmallSampleAboveMidpoint", 256.0,
+                          -255LL, std::ldexp(1.0, -54), 256.0},
+        GranularNoiseCase{"HugeOppositeSignSmallSampleExactMidpoint", 256.0,
+                          -256LL, std::ldexp(1.0, -54), 256.0},
+        GranularNoiseCase{"HugeOppositeSignSmallSampleBelowMidpoint", 256.0,
+                          -257LL, std::ldexp(1.0, -54),
+                          std::nextafter(256.0, 0.0)},
+        GranularNoiseCase{"HugeOppositeSignNearMaxSample", 256.0,
+                          -((1LL << 59) + 767LL), std::ldexp(1.0, -54),
+                          std::nextafter(224.0, 0.0)},
+        GranularNoiseCase{"HugeOppositeSignMaxSampleCeiling", 256.0,
+                          -((1LL << 60) - 1LL), std::ldexp(1.0, -54), 192.0},
+        GranularNoiseCase{"NegativeHugeInputOppositeSignCancellation", -256.0,
+                          (1LL << 56) + 767LL, std::ldexp(1.0, -54),
+                          std::nextafter(-252.0, 0.0)},
+        // Zeros, subnormal x, extreme finite values, and infinities.
+        GranularNoiseCase{"ZeroInput", 0.0, 12345LL, std::ldexp(1.0, -54),
+                          12345.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"NegativeZeroInput", -0.0, -12345LL,
+                          std::ldexp(1.0, -54),
+                          -12345.0 * std::ldexp(1.0, -54)},
+        GranularNoiseCase{"SubnormalInputWithMinNormalGranularity",
+                          std::numeric_limits<double>::denorm_min(), 5LL,
+                          std::numeric_limits<double>::min(),
+                          5.0 * std::numeric_limits<double>::min()},
+        GranularNoiseCase{"MaxDoubleWithSmallGranularityNoOverflow",
+                          std::numeric_limits<double>::max(),
+                          -((1LL << 59) + 1LL), std::ldexp(1.0, -54),
+                          std::numeric_limits<double>::max()},
+        GranularNoiseCase{"MaxDoubleWithLargeGranularitySubtractsCleanly",
+                          std::numeric_limits<double>::max(), -100LL,
+                          std::ldexp(1.0, 968),
+                          static_cast<double>(((1LL << 56) - 8LL) - 100LL) *
+                              std::ldexp(1.0, 968)},
+        GranularNoiseCase{"MaxDoubleOverflowThresholdBelowMidpoint",
+                          std::numeric_limits<double>::max(), 511LL,
+                          std::ldexp(1.0, 961),
+                          std::numeric_limits<double>::max()},
+        GranularNoiseCase{"MaxDoubleOverflowThresholdAtMidpointTiesToInf",
+                          std::numeric_limits<double>::max(), 512LL,
+                          std::ldexp(1.0, 961),
+                          std::numeric_limits<double>::infinity()},
+        GranularNoiseCase{"PositiveInfinityPassesThrough",
+                          std::numeric_limits<double>::infinity(), 42LL,
+                          std::ldexp(1.0, -54),
+                          std::numeric_limits<double>::infinity()},
+        GranularNoiseCase{"NegativeInfinityPassesThrough",
+                          -std::numeric_limits<double>::infinity(), 42LL,
+                          std::ldexp(1.0, -54),
+                          -std::numeric_limits<double>::infinity()}),
+    [](const ::testing::TestParamInfo<AddGranularNoiseToDoubleTest::ParamType>&
+           info) { return info.param.test_name; });
+
+TEST(NumericalMechanismsTest, AddGranularNoiseToDoubleNanPassesThrough) {
+  EXPECT_TRUE(std::isnan(internal::AddGranularNoiseToDouble(
+      std::numeric_limits<double>::quiet_NaN(), 42LL, std::ldexp(1.0, -54))));
 }
 
 }  // namespace

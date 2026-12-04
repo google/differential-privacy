@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <string>
@@ -103,6 +104,74 @@ absl::StatusOr<double> CalculateL1Sensitivity(
 }
 
 }  // namespace
+
+namespace internal {
+
+// Computes RN((round(x / granularity) + sample_int) * granularity) using only
+// standard 64-bit types, assuming granularity is a normal power of 2 and
+// |sample_int| < 2^60.
+double AddGranularNoiseToDouble(double x, int64_t sample_int,
+                                double granularity) {
+  if (!std::isfinite(x)) return x;
+  // `|sample_int|` should not exceed 2^60. It's guaranteed by the
+  // implementation of the symmetric binomial distribution.
+  DCHECK(sample_int < 1LL << 60);
+  DCHECK(sample_int > -(1LL << 60));
+
+  const double rounded_x = RoundToNearestMultiple(x, granularity);
+  if (rounded_x == 0.0) {
+    return static_cast<double>(sample_int) * granularity;
+  }
+
+  const int exp_x = std::ilogb(rounded_x);
+  const int exp_g = std::ilogb(granularity);
+
+  // Denote i_x = rounded_x / granularity.
+  // Fast path: |i_x| < 2^62.
+  // Neither the division nor the int64_t addition (|i_x| + |sample_int| <
+  // 2^62 + 2^60 < INT64_MAX) can overflow.
+  if (exp_x - exp_g <= 61) {
+    const int64_t i_x = static_cast<int64_t>(rounded_x / granularity);
+    const int64_t total_units = i_x + sample_int;
+    return static_cast<double>(total_units) * granularity;
+  }
+
+  // Case |i_x| >= 2^62.
+  // We need to achieve the correct rounding of
+  // `rounded_x + sample_int*granularity` but sample_int is not representable as
+  // double (double has 53 bits of significand).
+  // We use IEEE 754 Round-to-Nearest-Ties-to-Even using Guard (G),
+  // Round (R), and Sticky (S) bits:
+  // For adding two numbers with different exponents:
+  // Shift the smaller number to the right until the exponents match and keep
+  //  track of the bits that are shifted out:
+  //   - G (guard): 1st bit shifted out past LSB during exponent alignment
+  //   - R (round): 2nd bit shifted out past LSB
+  //   - S (sticky): Logical OR of all bits shifted out beyond R (remains 1 once
+  // set) Round magnitude up (+1 ULP) iff: G == 1 && (R == 1 || S == 1 || LSB ==
+  // 1) Reference: David Goldberg, "What Every Computer Scientist Should Know
+  // About Floating-Point Arithmetic"
+
+  // i_x is a multiple of 1024 (double has 53 bits of significand) and
+  // |i_x + sample_int| > 2^61. i.e. G is bit 9, R is bit 8, S is bit 7.
+  // Fold bottom 8 bits of |sample_int| into bit 7 (0x80) so u has <= 53
+  // significand bits (exact in double) with no double rounding.
+  uint64_t u = static_cast<uint64_t>(std::abs(sample_int));
+  // Compute the sticky bit.
+  if ((u & uint64_t{0xff}) != 0) {
+    u = (u & ~uint64_t{0xff}) | uint64_t{0x80};
+  }
+
+  DCHECK_EQ(u,
+            static_cast<uint64_t>(static_cast<double>(
+                u)));  // u is exactly representable as double.
+
+  double sample_with_sticky_bit =
+      sample_int < 0 ? -static_cast<double>(u) : static_cast<double>(u);
+  return rounded_x + sample_with_sticky_bit * granularity;
+}
+
+}  // namespace internal
 
 absl::StatusOr<std::unique_ptr<NumericalMechanism>>
 LaplaceMechanism::Builder::Build() {
@@ -380,12 +449,13 @@ double GaussianMechanism::CalculateStddev(double epsilon, double delta,
 double GaussianMechanism::CalculateStddev() const { return stddev_; }
 
 double GaussianMechanism::AddDoubleNoise(double result) {
-  double stddev = CalculateStddev();
-  double sample = standard_gaussian_->Sample(stddev);
-
-  return RoundToNearestMultiple(result,
-                                standard_gaussian_->GetGranularity(stddev)) +
-         sample;
+  const double stddev = CalculateStddev();
+  if (stddev == 0.0) {
+    return result;
+  }
+  const double granularity = standard_gaussian_->GetGranularity(stddev);
+  const int64_t sample_int = standard_gaussian_->SampleUnscaled(stddev);
+  return internal::AddGranularNoiseToDouble(result, sample_int, granularity);
 }
 
 int64_t GaussianMechanism::AddInt64Noise(int64_t result) {

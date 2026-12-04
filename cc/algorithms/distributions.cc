@@ -15,8 +15,11 @@
 //
 #include "algorithms/distributions.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #include "absl/memory/memory.h"
@@ -77,21 +80,25 @@ GaussianDistribution::GaussianDistribution(double stddev) : stddev_(stddev) {
   DCHECK_GE(stddev, 0.0);
 }
 
-double GaussianDistribution::Sample(double scale) {
+int64_t GaussianDistribution::SampleUnscaled(double scale) {
   DCHECK_GT(scale, 0);
   // TODO: make graceful behaviour when sigma is too big.
   double sigma = scale * stddev_;
-  // Use at least the lowest positive floating point number as granularity when
-  // sigma is very small.
-  double granularity =
-      std::max(GetGranularity(scale), std::numeric_limits<double>::min());
+  if (sigma == 0.0) {
+    return 0;
+  }
+  double granularity = GetGranularity(scale);
 
   // The square root of n is chosen in a way that ensures that the respective
   // binomial distribution approximates a Gaussian distribution close enough.
   // The sqrt(n) is taken instead of n, to ensure that all results of arithmetic
   // operations fit in 64 bit integer range.
-  double sqrt_n = 2.0 * sigma / granularity;
-  return SampleBinomial(sqrt_n) * granularity;
+  double sqrt_n = 2.0 * (sigma / granularity);
+  return SampleBinomial(sqrt_n);
+}
+
+double GaussianDistribution::Sample(double scale) {
+  return static_cast<double>(SampleUnscaled(scale)) * GetGranularity(scale);
 }
 
 double GaussianDistribution::Sample() { return Sample(1.0); }
@@ -100,7 +107,11 @@ double GaussianDistribution::Stddev() const { return stddev_; }
 
 double GaussianDistribution::GetGranularity(double scale) const {
   double sigma = scale * stddev_;
-  return GetNextPowerOfTwo(2 * sigma / kBinomialBound);
+  // Divide by kBinomialBound before multiplying by 2.0 so 2 * sigma cannot
+  // overflow when sigma > DBL_MAX / 2. Clamp to at least DBL_MIN (2^-1022) so
+  // granularity is always a positive normal power of 2 (never 0 or subnormal).
+  return std::max(GetNextPowerOfTwo(2.0 * (sigma / kBinomialBound)),
+                  std::numeric_limits<double>::min());
 }
 
 double GaussianDistribution::cdf(double stddev, double x) {
@@ -131,8 +142,8 @@ GeometricDistribution::GeometricDistribution(double lambda) : lambda_(lambda) {
   DCHECK_GE(lambda, 0);
 }
 
-double GaussianDistribution::SampleGeometric() {
-  int geom_sample = 0;
+int64_t GaussianDistribution::SampleGeometric() {
+  int64_t geom_sample = 0;
   while (absl::Bernoulli(SecureURBG::GetInstance(), 0.5)) ++geom_sample;
   return geom_sample;
 }
@@ -145,24 +156,26 @@ double GaussianDistribution::SampleGeometric() {
 // https://people.mpi-inf.mpg.de/~kbringma/paper/2014ICALP.pdf. The square root
 // of n must be at least 10^6. This is to ensure an accurate approximation of a
 // Gaussian distribution.
-double GaussianDistribution::SampleBinomial(double sqrt_n) {
-  long long step_size =
-      static_cast<long long>(std::round(std::sqrt(2.0) * sqrt_n + 1));
+int64_t GaussianDistribution::SampleBinomial(double sqrt_n) {
+  int64_t step_size =
+      static_cast<int64_t>(std::round(std::sqrt(2.0) * sqrt_n + 1.0));
+  const int64_t max_geom =
+      (std::numeric_limits<int64_t>::max() / step_size) - 1;
 
   SecureURBG& random = SecureURBG::GetInstance();
   while (true) {
-    int geom_sample = SampleGeometric();
-    int two_sided_geom =
+    int64_t geom_sample = std::min(SampleGeometric(), max_geom);
+    int64_t two_sided_geom =
         absl::Bernoulli(random, 0.5) ? geom_sample : (-geom_sample - 1);
-    int64_t uniform_sample = absl::Uniform(random, 0u, step_size);
+    int64_t uniform_sample = absl::Uniform(random, int64_t{0}, step_size);
     int64_t result = step_size * two_sided_geom + uniform_sample;
 
     double result_prob = ApproximateBinomialProbability(sqrt_n, result);
     double reject_prob = UniformDouble();
 
     if (result_prob > 0 && reject_prob > 0 &&
-        reject_prob <
-            result_prob * step_size * std::pow(2.0, geom_sample - 2)) {
+        reject_prob < result_prob * static_cast<double>(step_size) *
+                          std::ldexp(1.0, static_cast<int>(geom_sample) - 2)) {
       return result;
     }
   }

@@ -53,12 +53,18 @@ class GaussianDistribution {
   // Samples the Gaussian with distribution Gauss(scale*stddev).
   virtual double Sample(double scale);
 
+  // Returns the unscaled integer binomial sample in units of
+  // GetGranularity(scale).
+  virtual int64_t SampleUnscaled(double scale);
+
   // Returns the standard deviation of this distribution.
   double Stddev() const;
 
-  // Returns the granularity that is also used when calculating Sample(). Be
-  // careful when using GetGranularity() together with Sample() and make sure to
-  // use the same parameter for scale in such cases.
+  // Returns the granularity that is also used when calculating Sample() and
+  // SampleUnscaled(). Always returns a positive normal power of 2 (at least
+  // std::numeric_limits<double>::min(), never 0 or subnormal). Be careful when
+  // using GetGranularity() together with Sample() or SampleUnscaled() and make
+  // sure to use the same parameter for scale in such cases.
   double GetGranularity(double scale) const;
 
   // Returns the cdf of the Gaussian distribution with standard deviation stddev
@@ -69,14 +75,15 @@ class GaussianDistribution {
   // standard deviation stddev at point x.
   static double Quantile(double stddev, double x);
 
- private:
+ protected:
   // Constructor for Gaussian with specified stddev.
   explicit GaussianDistribution(double stddev);
 
+ private:
   // Sample from geometric distribution with probability 0.5. It is much faster
   // then using GeometricDistribution which is suitable for any probability.
-  double SampleGeometric();
-  double SampleBinomial(double sqrt_n);
+  int64_t SampleGeometric();
+  int64_t SampleBinomial(double sqrt_n);
 
   double stddev_;
 };

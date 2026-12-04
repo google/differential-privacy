@@ -271,6 +271,34 @@ TEST(GaussDistributionTest, StandardDeviationGetter) {
   EXPECT_EQ(dist->Stddev(), stddev);
 }
 
+TEST(GaussDistributionTest, SampleUnscaledGeneratesLargeOddValues) {
+  std::unique_ptr<GaussianDistribution> dist =
+      GaussianDistribution::Builder().SetStddev(1.0).Build().value();
+  int count = 0;
+  for (int i = 0; i < 1000; ++i) {
+    int64_t val = dist->SampleUnscaled(1.0);
+    if (std::abs(val) > (1LL << 53) && (val % 2 != 0)) {
+      ++count;
+    }
+  }
+  EXPECT_GT(count, 0);
+}
+
+TEST(GaussDistributionTest, GetGranularityClampsSubnormalAndZeroToMinNormal) {
+  std::unique_ptr<GaussianDistribution> dist =
+      GaussianDistribution::Builder().SetStddev(1.0).Build().value();
+  const double min_normal = std::numeric_limits<double>::min();
+  // Underflow to 0 clamps to DBL_MIN (2^-1022).
+  EXPECT_EQ(dist->GetGranularity(0.0), min_normal);
+  EXPECT_EQ(dist->GetGranularity(std::ldexp(1.0, -1020)), min_normal);
+  // Subnormal power-of-2 (2 * 2^-970 / 2^57 = 2^-1026) clamps to DBL_MIN.
+  EXPECT_EQ(dist->GetGranularity(std::ldexp(1.0, -970)), min_normal);
+  // Exact boundary (2 * 2^-966 / 2^57 = 2^-1022 = DBL_MIN).
+  EXPECT_EQ(dist->GetGranularity(std::ldexp(1.0, -966)), min_normal);
+  // Normal power-of-2 (2 * 4.0 / 2^57 = 2^-54).
+  EXPECT_EQ(dist->GetGranularity(4.0), std::ldexp(1.0, -54));
+}
+
 TEST(GaussDistributionTest, Cdf) {
   EXPECT_NEAR(GaussianDistribution::cdf(1, 0), 0.5, 0.000001);
   EXPECT_NEAR(GaussianDistribution::cdf(5, 0), 0.5, 0.000001);

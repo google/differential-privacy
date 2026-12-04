@@ -58,6 +58,14 @@ class NumericalMechanism {
     return AddInt64Noise(result);
   }
 
+  // Adds differentially private noise to a floating-point value.
+  //
+  // Callers must pass the sensitive value `result` directly rather than
+  // sampling noise with `AddNoise(0.0)` and adding `result` afterward. Adding
+  // `result` separately bypasses the discrete granularity rounding and exact
+  // noise addition performed internally, which can introduce floating-point
+  // precision loss and double rounding that break differential privacy
+  // guarantees.
   template <typename T,
             std::enable_if_t<std::is_floating_point<T>::value>* = nullptr>
   double AddNoise(T result) {
@@ -371,6 +379,15 @@ class GaussianMechanism : public NumericalMechanism {
 
   virtual ~GaussianMechanism() = default;
 
+  // Adds differentially private Gaussian noise to a provided value.
+  //
+  // For floating-point inputs, callers must pass the sensitive value `result`
+  // directly rather than sampling raw noise with `AddNoise(0.0)` and adding
+  // `result` afterward. Because the underlying binomial sample can exceed 2^53
+  // in magnitude, sampling at `0.0` rounds the noise to `double` and drops low
+  // bits before `result` can be combined with it, and adding `result`
+  // afterward bypasses the discrete granularity rounding and exact addition
+  // in `AddGranularNoiseToDouble`.
   using NumericalMechanism::AddNoise;
 
   // Quickly determines if result is greater than threshold.
@@ -517,6 +534,14 @@ class MinVarianceMechanismBuilder : public NumericalMechanismBuilder {
     return builder.Build();
   }
 };
+
+namespace internal {
+
+// Exposed for testing only.
+double AddGranularNoiseToDouble(double x, int64_t sample_int,
+                                double granularity);
+
+}  // namespace internal
 
 }  // namespace differential_privacy
 
