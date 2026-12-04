@@ -36,6 +36,16 @@ public interface Noise {
     return addNoise(x, l0Sensitivity, lInfSensitivity, epsilon, primitiveDelta);
   }
 
+  /**
+   * Adds noise to {@code x} such that the output is differentially private with respect to the
+   * specified L_0 and L_inf sensitivities.
+   *
+   * <p>Callers must pass the sensitive value {@code x} directly rather than sampling noise with
+   * {@code addNoise(0.0, ...)} and adding {@code x} afterward. Adding {@code x} separately
+   * bypasses the discrete granularity rounding and exact noise addition performed internally,
+   * which can introduce floating-point precision loss and double rounding that break differential
+   * privacy guarantees.
+   */
   double addNoise(
       double x, int l0Sensitivity, double lInfSensitivity, double epsilon, double delta);
 

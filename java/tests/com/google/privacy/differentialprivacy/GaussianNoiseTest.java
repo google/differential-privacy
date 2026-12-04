@@ -23,6 +23,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.math.Stats;
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -531,5 +532,205 @@ public final class GaussianNoiseTest {
     double sampleVarianceTolerance = stdNormQuantile * variance * Math.sqrt(2.0 / NUM_SAMPLES);
     assertThat(stats.mean()).isWithin(sampleMeanTolerance).of(1.0);
     assertThat(stats.populationVariance()).isWithin(sampleVarianceTolerance).of(variance);
+  }
+
+  @Test
+  public void addNoise_preservesLowBitsInUnitInterval() {
+    int numTrials = 10000;
+    double lInfSensitivity = 1.0;
+    double epsilon = 1.0;
+    double delta = 1e-5;
+    double sigma = GaussianNoise.getSigma(lInfSensitivity, epsilon, delta);
+    double granularity = SecureNoiseMath.ceilPowerOfTwo(sigma / ((double) (1L << 56)));
+    assertThat(granularity).isEqualTo(Math.scalb(1.0, -54));
+
+    double invGranularity = Math.scalb(1.0, 54);
+    for (double x : new double[] {0.0, 1.0}) {
+      int totalInPosHalf = 0;
+      int oddInPosHalf = 0;
+      int totalInNegHalf = 0;
+      int oddInNegHalf = 0;
+      int totalInQuarterToHalf = 0;
+      int oddLsbInQuarterToHalf = 0;
+      for (int i = 0; i < numTrials; i++) {
+        double y = NOISE.addNoise(x, DEFAULT_L_0_SENSITIVITY, lInfSensitivity, epsilon, delta);
+        if (y > -0.5 && y < 0.5) {
+          double scaled = y * invGranularity;
+          assertThat(Math.rint(scaled)).isEqualTo(scaled);
+          boolean isOdd = (((long) scaled) & 1L) != 0L;
+          if (y > 0.0) {
+            totalInPosHalf++;
+            if (isOdd) {
+              oddInPosHalf++;
+            }
+          } else if (y < 0.0) {
+            totalInNegHalf++;
+            if (isOdd) {
+              oddInNegHalf++;
+            }
+          }
+          if (y > 0.25 && y < 0.5) {
+            totalInQuarterToHalf++;
+            if ((Double.doubleToRawLongBits(y) & 1L) == 1L) {
+              oddLsbInQuarterToHalf++;
+            }
+          }
+        }
+      }
+      // Conditional on landing in each interval, adjacent multiples of 2^-54 have virtually
+      // identical density, so the odd fraction must be 0.5 for both x = 0.0 and x = 1.0.
+      // Using a 5-sigma binomial tolerance keeps per-check false rejection below 6e-7.
+      assertThat(totalInPosHalf).isAtLeast(100);
+      assertThat((double) oddInPosHalf / totalInPosHalf)
+          .isWithin(5.0 * Math.sqrt(0.25 / totalInPosHalf))
+          .of(0.5);
+      assertThat(totalInNegHalf).isAtLeast(100);
+      assertThat((double) oddInNegHalf / totalInNegHalf)
+          .isWithin(5.0 * Math.sqrt(0.25 / totalInNegHalf))
+          .of(0.5);
+      assertThat(totalInQuarterToHalf).isAtLeast(100);
+      assertThat((double) oddLsbInQuarterToHalf / totalInQuarterToHalf)
+          .isWithin(5.0 * Math.sqrt(0.25 / totalInQuarterToHalf))
+          .of(0.5);
+    }
+  }
+
+  @Test
+  public void addGranularNoise_exactLatticeAndStickyRounding() {
+    double r = Math.scalb(1.0, -54);
+
+    // Unit-interval cancellation: preserves lowest granularity bit where premature double
+    // conversion of sample would yield 0.0.
+    assertThat(GaussianNoise.addGranularNoise(1.0, 1L - (1L << 54), r)).isEqualTo(r);
+    assertThat(GaussianNoise.addGranularNoise(1.0, 3L - (1L << 54), r)).isEqualTo(3.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(-1.0, (1L << 54) - 1L, r)).isEqualTo(-r);
+
+    // Non-grid-aligned inputs and half-granularity ties (Math.round ties toward +infinity).
+    assertThat(GaussianNoise.addGranularNoise(0.25 * r, 10L, r)).isEqualTo(10.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(0.75 * r, 10L, r)).isEqualTo(11.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(-0.75 * r, 10L, r)).isEqualTo(9.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(0.5 * r, 10L, r)).isEqualTo(11.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(-0.5 * r, 10L, r)).isEqualTo(10.0 * r);
+
+    // Fast-path upper boundary (expX - expG == 61).
+    assertThat(GaussianNoise.addGranularNoise(128.0, (1L << 56) + 257L, r))
+        .isEqualTo(Math.nextUp(132.0));
+    assertThat(GaussianNoise.addGranularNoise(Math.nextDown(256.0), (1L << 59) + 513L, r))
+        .isEqualTo(288.0);
+    assertThat(GaussianNoise.addGranularNoise(Math.nextDown(256.0), (1L << 59) + 1025L, r))
+        .isEqualTo(Math.nextUp(288.0));
+    assertThat(GaussianNoise.addGranularNoise(Math.nextDown(256.0), (1L << 60) - 1L, r))
+        .isEqualTo(Math.nextDown(320.0));
+
+    // Huge-input path (expX - expG == 62, x = 256.0 = 2^62 * r), same sign.
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 56) + 516L, r))
+        .isEqualTo(Math.nextUp(260.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 56) + 512L, r)).isEqualTo(260.0);
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 56) + 511L, r)).isEqualTo(260.0);
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 56) + 1536L, r))
+        .isEqualTo(260.0 + 2048.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 56) + 1535L, r))
+        .isEqualTo(Math.nextUp(260.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 59) + 520L, r))
+        .isEqualTo(Math.nextUp(288.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, (1L << 60) - 1L, r)).isEqualTo(320.0);
+
+    // Huge-input path (expX - expG == 62), opposite-sign cancellation into (2^61, 2^62).
+    assertThat(GaussianNoise.addGranularNoise(256.0, -((1L << 56) + 767L), r))
+        .isEqualTo(Math.nextDown(252.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, -((1L << 56) + 768L), r))
+        .isEqualTo(252.0 - 1024.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(256.0, -((1L << 56) + 769L), r))
+        .isEqualTo(252.0 - 1024.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(256.0, -255L, r)).isEqualTo(256.0);
+    assertThat(GaussianNoise.addGranularNoise(256.0, -256L, r)).isEqualTo(256.0);
+    assertThat(GaussianNoise.addGranularNoise(256.0, -257L, r)).isEqualTo(Math.nextDown(256.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, -((1L << 59) + 767L), r))
+        .isEqualTo(Math.nextDown(224.0));
+    assertThat(GaussianNoise.addGranularNoise(256.0, -((1L << 60) - 1L), r)).isEqualTo(192.0);
+    assertThat(GaussianNoise.addGranularNoise(-256.0, (1L << 56) + 767L, r))
+        .isEqualTo(Math.nextUp(-252.0));
+
+    // Edge cases: zeros, subnormal x, MAX_VALUE, overflow threshold, non-finite inputs.
+    assertThat(GaussianNoise.addGranularNoise(0.0, 12345L, r)).isEqualTo(12345.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(-0.0, -12345L, r)).isEqualTo(-12345.0 * r);
+    assertThat(GaussianNoise.addGranularNoise(Double.MIN_VALUE, 5L, Double.MIN_NORMAL))
+        .isEqualTo(5.0 * Double.MIN_NORMAL);
+    assertThat(GaussianNoise.addGranularNoise(Double.MAX_VALUE, -((1L << 59) + 1L), r))
+        .isEqualTo(Double.MAX_VALUE);
+    assertThat(GaussianNoise.addGranularNoise(Double.MAX_VALUE, -100L, Math.scalb(1.0, 968)))
+        .isEqualTo(((double) (((1L << 56) - 8L) - 100L)) * Math.scalb(1.0, 968));
+    assertThat(GaussianNoise.addGranularNoise(Double.MAX_VALUE, 511L, Math.scalb(1.0, 961)))
+        .isEqualTo(Double.MAX_VALUE);
+    assertThat(GaussianNoise.addGranularNoise(Double.MAX_VALUE, 512L, Math.scalb(1.0, 961)))
+        .isEqualTo(Double.POSITIVE_INFINITY);
+    assertThat(GaussianNoise.addGranularNoise(Double.POSITIVE_INFINITY, 42L, r))
+        .isEqualTo(Double.POSITIVE_INFINITY);
+    assertThat(GaussianNoise.addGranularNoise(Double.NEGATIVE_INFINITY, 42L, r))
+        .isEqualTo(Double.NEGATIVE_INFINITY);
+    assertThat(GaussianNoise.addGranularNoise(Double.NaN, 42L, r)).isNaN();
+  }
+
+  @Test
+  public void addGranularNoise_invalidArguments_throwsException() {
+    double r = Math.scalb(1.0, -54);
+    assertThrows(
+        IllegalArgumentException.class, () -> GaussianNoise.addGranularNoise(1.0, 1L << 60, r));
+    assertThrows(
+        IllegalArgumentException.class, () -> GaussianNoise.addGranularNoise(1.0, -(1L << 60), r));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> GaussianNoise.addGranularNoise(1.0, 1L, Double.MIN_VALUE));
+    assertThrows(
+        IllegalArgumentException.class, () -> GaussianNoise.addGranularNoise(1.0, 1L, 3.0));
+  }
+
+  @Test
+  public void addGranularNoise_matchesExactArithmetic() {
+    int expG = -54;
+    double granularity = Math.scalb(1.0, expG);
+    // Use new BigDecimal(double) rather than BigDecimal.valueOf(double) to preserve exact binary
+    // values without decimal string rounding.
+    BigDecimal bdGranularity = new BigDecimal(granularity);
+    long[] offsets = {
+      0L, 1L, 127L, 128L, 129L, 255L, 256L, 257L, 511L, 512L, 513L, 516L, 767L, 768L, 769L, 1023L,
+      1024L, 1025L, 1535L, 1536L, 1537L
+    };
+    long[] bases = {0L, 1L << 53, 1L << 56, 1L << 59, (1L << 59) + (1L << 58)};
+    ImmutableList.Builder<Long> samplesBuilder = ImmutableList.builder();
+    for (long base : bases) {
+      for (long off : offsets) {
+        if (base + off < (1L << 60)) {
+          samplesBuilder.add(base + off, -(base + off));
+        }
+      }
+    }
+    samplesBuilder.add((1L << 60) - 1L, -((1L << 60) - 1L));
+    ImmutableList<Long> samples = samplesBuilder.build();
+
+    for (int expDiff : new int[] {60, 61, 62, 63, 70}) {
+      double baseX = Math.scalb(1.0, expG + expDiff);
+      double[] xs = {
+        baseX,
+        Math.nextUp(baseX),
+        Math.nextDown(2.0 * baseX),
+        -baseX,
+        -Math.nextUp(baseX),
+        -Math.nextDown(2.0 * baseX)
+      };
+      for (double x : xs) {
+        BigDecimal bdX = new BigDecimal(x);
+        // For expDiff >= 60, x is already an exact multiple of granularity, so
+        // (round(x / granularity) + sample) * granularity == x + sample * granularity.
+        assertThat(bdX.remainder(bdGranularity).signum()).isEqualTo(0);
+
+        for (long sample : samples) {
+          double want = bdX.add(BigDecimal.valueOf(sample).multiply(bdGranularity)).doubleValue();
+          double got = GaussianNoise.addGranularNoise(x, sample, granularity);
+          assertThat(Double.doubleToRawLongBits(got))
+              .isEqualTo(Double.doubleToRawLongBits(want));
+        }
+      }
+    }
   }
 }

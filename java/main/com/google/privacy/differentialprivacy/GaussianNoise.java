@@ -93,6 +93,12 @@ public class GaussianNoise implements Noise {
   /**
    * Adds Gaussian noise to {@code x} such that the output is {@code (epsilon,
    * delta)}-differentially private, with respect to the specified L_0 and L_inf sensitivities.
+   *
+   * <p>Callers must pass the sensitive value {@code x} directly rather than sampling raw noise with
+   * {@code x = 0.0} and adding {@code x} afterward. Because the underlying binomial sample can
+   * exceed 2^53 in magnitude, sampling at {@code x = 0.0} rounds the noise to {@code double} and
+   * drops low bits before {@code x} can be combined with it, and adding {@code x} afterward
+   * bypasses the discrete granularity rounding and exact addition in {@code addGranularNoise}.
    */
   @Override
   public double addNoise(
@@ -105,6 +111,10 @@ public class GaussianNoise implements Noise {
   /**
    * Adds Gaussian noise to {@code x} such that the output is {@code (epsilon,
    * delta)}-differentially private, with respect to the specified L_2 sensitivity.
+   *
+   * <p>Callers must pass the sensitive value {@code x} directly rather than sampling noise at
+   * {@code 0.0} and adding {@code x} afterward; see {@link #addNoise(double, int, double, double,
+   * double)}.
    */
   public double addNoise(double x, double l2Sensitivity, double epsilon, double delta) {
     checkParameters(l2Sensitivity, epsilon, delta);
@@ -129,6 +139,10 @@ public class GaussianNoise implements Noise {
    * Adds Gaussian noise to {@code x} such that the output is {@code rho}-zero Concentrated DP
    * (zCDP) with respect to the specified L_2 sensitivity. For more details on rho-zCDP see
    * https://eprint.iacr.org/2016/816.pdf
+   *
+   * <p>Callers must pass the sensitive value {@code x} directly rather than sampling noise at
+   * {@code 0.0} and adding {@code x} afterward; see {@link #addNoise(double, int, double, double,
+   * double)}.
    */
   public double addNoiseDefinedByRho(double x, double l2Sensitivity, double rho) {
     checkParametersForRhozCDP(l2Sensitivity, rho);
@@ -144,16 +158,95 @@ public class GaussianNoise implements Noise {
     return addNoiseDefinedBySigma(x, getSigmaForRho(l2Sensitivity, rho));
   }
 
+  /**
+   * Computes the exact IEEE 754 round-to-nearest-even of {@code (round(x / granularity) + sample) *
+   * granularity} without converting {@code sample} to {@code double} prematurely (which would cause
+   * double rounding when {@code |sample| > 2^53}).
+   *
+   * @param x the input value
+   * @param sample the unscaled integer noise sample, with {@code |sample| < 2^60}
+   * @param granularity a finite positive normal power of 2 ({@code >= Double.MIN_NORMAL})
+   */
+  @VisibleForTesting
+  static double addGranularNoise(double x, long sample, double granularity) {
+    checkArgument(
+        sample > -(1L << 60) && sample < (1L << 60),
+        "Sample magnitude must be strictly less than 2^60. Provided value: %s",
+        sample);
+    checkArgument(
+        granularity >= Double.MIN_NORMAL
+            && Double.isFinite(granularity)
+            && (Double.doubleToRawLongBits(granularity) & 0x000fffffffffffffL) == 0L,
+        "Granularity must be a normal power of 2. Provided value: %s",
+        granularity);
+
+    if (!Double.isFinite(x)) {
+      return x;
+    }
+    if (x == 0.0) {
+      return ((double) sample) * granularity;
+    }
+
+    int expX = Math.getExponent(x);
+    int expG = Math.getExponent(granularity);
+
+    // Fast path: |x / granularity| < 2^62.
+    //
+    // Because x is a double with exponent expX <= expG + 61 (including subnormals, where
+    // Math.getExponent returns -1023 while expG >= -1022), |x / granularity| is at most
+    // (2^62 - 512), so Math.round(x / granularity) fits strictly in (-2^62, 2^62). Since
+    // |sample| < 2^60, the exact integer sum iX + sample fits in long without overflow
+    // (|iX + sample| < 5 * 2^60 < 2^63). Converting the sum once to double and scaling by the
+    // exact power-of-2 granularity performs a single IEEE 754 rounding.
+    if (expX - expG <= 61) {
+      long iX = Math.round(x / granularity);
+      return ((double) (iX + sample)) * granularity;
+    }
+
+    // Huge-input path: |x / granularity| >= 2^62.
+    //
+    // Since x is a 53-bit IEEE 754 double with expX >= expG + 62, its least significant bit is at
+    // >= expG + 10, so iX = x / granularity is already an exact multiple of 2^10 = 1024 (bits
+    // 9..0 are all 0).
+    //
+    // Because |iX| >= 2^62 and |sample| < 2^60, the exact sum satisfies
+    // |iX + sample| > 2^62 - 2^60 > 2^61. In the worst-case binade (2^61, 2^62), the output LSB
+    // is bit 9 (512), the guard (halfway) bit G is bit 8 (256), and the sticky region S is bits
+    // 7..0 (0xff). In higher binades (>= 2^62), bits 7..0 lie strictly inside S.
+    //
+    // Folding any non-zero bits in the bottom 8 bits of |sample| into bit 7 (0x80) leaves at most
+    // 53 active bits (positions 59..7), so converting the folded magnitude to double is exact.
+    // Because iX has bits 9..0 == 0, both addition and subtraction preserve all bits >= 8 and the
+    // non-zero status of bits 7..0, so the final hardware addition performs exact single rounding.
+    long u = Math.abs(sample);
+    if ((u & 0xffL) != 0L) {
+      u = (u & ~0xffL) | 0x80L;
+    }
+    double sampleWithStickyBit = sample < 0 ? -(double) u : (double) u;
+    // Scaling by granularity cannot overflow since |u| < 2^60 and
+    // expG <= expX - 62 <= 1023 - 62 = 961, so |u * granularity| < 2^1021.
+    return x + sampleWithStickyBit * granularity;
+  }
+
+  /**
+   * Adds Gaussian noise with standard deviation {@code noiseSigma} to {@code x}.
+   *
+   * <p>Callers must pass the sensitive value {@code x} directly rather than sampling raw noise with
+   * {@code addNoiseDefinedBySigma(0.0, noiseSigma)} and adding {@code x} afterward. Because the
+   * underlying binomial sample can exceed 2^53 in magnitude, sampling at {@code x = 0.0} rounds the
+   * noise to {@code double} and drops low bits before {@code x} can be combined with it, and adding
+   * {@code x} afterward bypasses the discrete granularity rounding and exact addition in {@code
+   * addGranularNoise}.
+   */
   public double addNoiseDefinedBySigma(double x, double noiseSigma) {
     double granularity = getGranularity(noiseSigma);
 
     // The square root of n is chosen in a way that places it in the interval between BINOMIAL_BOUND
     // and BINOMIAL_BOUND / 2. This ensures that the respective binomial distribution consists of
     // enough Bernoulli samples to closely approximate a Gaussian distribution.
-    double sqrtN = 2.0 * noiseSigma / granularity;
+    double sqrtN = 2.0 * (noiseSigma / granularity);
     long binomialSample = sampleSymmetricBinomial(sqrtN);
-    return SecureNoiseMath.roundToMultipleOfPowerOfTwo(x, granularity)
-        + binomialSample * granularity;
+    return addGranularNoise(x, binomialSample, granularity);
   }
 
   private long addNoiseDefinedBySigma(long x, double noiseSigma) {
@@ -162,7 +255,7 @@ public class GaussianNoise implements Noise {
     // The square root of n is chosen in a way that places it in the interval between BINOMIAL_BOUND
     // and BINOMIAL_BOUND / 2. This ensures that the respective binomial distribution consists of
     // enough Bernoulli samples to closely approximate a Gaussian distribution.
-    double sqrtN = 2.0 * noiseSigma / granularity;
+    double sqrtN = 2.0 * (noiseSigma / granularity);
     long binomialSample = sampleSymmetricBinomial(sqrtN);
     if (granularity <= 1.0) {
       return x + Math.round(binomialSample * granularity);
@@ -370,7 +463,7 @@ public class GaussianNoise implements Noise {
    * noise.
    */
   private static double getGranularity(double sigma) {
-    return SecureNoiseMath.ceilPowerOfTwo(2.0 * sigma / BINOMIAL_BOUND);
+    return SecureNoiseMath.ceilPowerOfTwo(sigma / (BINOMIAL_BOUND / 2.0));
   }
 
   /**
