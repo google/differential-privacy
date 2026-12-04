@@ -18,6 +18,7 @@ package noise
 
 import (
 	"math"
+	"math/big"
 	"math/rand"
 	"testing"
 
@@ -334,6 +335,406 @@ func TestAddGaussianFloat64RoundsToGranularity(t *testing.T) {
 			if math.Round(noisedX/tc.wantGranularity) != noisedX/tc.wantGranularity {
 				t.Errorf("Got noised x: %f, not a multiple of: %f", noisedX, tc.wantGranularity)
 				break
+			}
+		}
+	}
+}
+
+func TestAddGaussianFloat64PreservesLowBitsInUnitInterval(t *testing.T) {
+	const (
+		l0Sensitivity   = 1
+		lInfSensitivity = 1.0
+		epsilon         = 1.0
+		delta           = 1e-5
+		numberOfTrials  = 10000
+	)
+	sigma := SigmaForGaussian(l0Sensitivity, lInfSensitivity, epsilon, delta)
+	granularity := ceilPowerOfTwo(sigma / (binomialBound / 2.0))
+	if want := math.Exp2(-54); granularity != want {
+		t.Fatalf("granularity = %g, want %g", granularity, want)
+	}
+
+	invGranularity := math.Exp2(54)
+	checkOddFraction := func(x float64, interval string, odd, total int) {
+		t.Helper()
+		if total < 100 {
+			t.Fatalf("AddNoiseFloat64(%v) produced only %d samples in %s over %d trials, want >= 100",
+				x, total, interval, numberOfTrials)
+		}
+		rate := float64(odd) / float64(total)
+		// Conditional on landing in the interval, adjacent multiples of 2^-54 have virtually
+		// identical density, so the odd fraction must be 0.5 for both x = 0.0 and x = 1.0.
+		// Using a 5-sigma binomial tolerance keeps per-check false rejection below 6e-7.
+		tol := 5.0 * math.Sqrt(0.25/float64(total))
+		if math.Abs(rate-0.5) > tol {
+			t.Errorf("AddNoiseFloat64(%v) odd fraction in %s = %.4f (%d/%d), want 0.5 +/- %.4f",
+				x, interval, rate, odd, total, tol)
+		}
+	}
+
+	for _, x := range []float64{0.0, 1.0} {
+		var totalInPosHalf, oddInPosHalf int
+		var totalInNegHalf, oddInNegHalf int
+		var totalInQuarterToHalf, oddLSBInQuarterToHalf int
+		for i := 0; i < numberOfTrials; i++ {
+			y, err := gauss.AddNoiseFloat64(x, l0Sensitivity, lInfSensitivity, epsilon, delta)
+			if err != nil {
+				t.Fatalf("AddNoiseFloat64(%v) returned unexpected error: %v", x, err)
+			}
+			if y > -0.5 && y < 0.5 {
+				scaled := y * invGranularity
+				if math.Trunc(scaled) != scaled {
+					t.Fatalf("AddNoiseFloat64(%v) = %g is not an exact multiple of 2^-54", x, y)
+				}
+				isOdd := (int64(scaled) & 1) != 0
+				if y > 0.0 {
+					totalInPosHalf++
+					if isOdd {
+						oddInPosHalf++
+					}
+				} else if y < 0.0 {
+					totalInNegHalf++
+					if isOdd {
+						oddInNegHalf++
+					}
+				}
+				if y > 0.25 && y < 0.5 {
+					totalInQuarterToHalf++
+					if (math.Float64bits(y) & 1) == 1 {
+						oddLSBInQuarterToHalf++
+					}
+				}
+			}
+		}
+		checkOddFraction(x, "(0, 0.5)", oddInPosHalf, totalInPosHalf)
+		checkOddFraction(x, "(-0.5, 0)", oddInNegHalf, totalInNegHalf)
+		checkOddFraction(x, "(0.25, 0.5) mantissa LSB", oddLSBInQuarterToHalf, totalInQuarterToHalf)
+	}
+}
+
+func TestAddGranularNoiseFloat64(t *testing.T) {
+	r := math.Exp2(-54)
+	for _, tc := range []struct {
+		desc        string
+		x           float64
+		sample      int64
+		granularity float64
+		want        float64
+	}{
+		{
+			desc:        "unit interval cancellation preserves lowest granularity bit",
+			x:           1.0,
+			sample:      1 - (1 << 54),
+			granularity: r,
+			want:        r,
+		},
+		{
+			desc:        "unit interval odd multiple of granularity",
+			x:           1.0,
+			sample:      3 - (1 << 54),
+			granularity: r,
+			want:        3.0 * r,
+		},
+		{
+			desc:        "negative unit interval cancellation",
+			x:           -1.0,
+			sample:      (1 << 54) - 1,
+			granularity: r,
+			want:        -r,
+		},
+		{
+			desc:        "non-grid-aligned input rounds to nearest multiple",
+			x:           0.75 * r,
+			sample:      10,
+			granularity: r,
+			want:        11.0 * r,
+		},
+		{
+			desc:        "negative non-grid-aligned input rounds to nearest multiple",
+			x:           -0.75 * r,
+			sample:      10,
+			granularity: r,
+			want:        9.0 * r,
+		},
+		{
+			desc:        "positive half-granularity tie rounds away from zero",
+			x:           0.5 * r,
+			sample:      10,
+			granularity: r,
+			want:        11.0 * r,
+		},
+		{
+			desc:        "negative half-granularity tie rounds away from zero",
+			x:           -0.5 * r,
+			sample:      10,
+			granularity: r,
+			want:        9.0 * r,
+		},
+		{
+			desc:        "fast path upper boundary expX-expG=61 above midpoint",
+			x:           128.0, // 2^61 * r
+			sample:      (1 << 56) + 257,
+			granularity: r,
+			want:        math.Nextafter(132.0, math.Inf(1)),
+		},
+		{
+			desc:        "fast path max value in expX-expG=61 binade below midpoint",
+			x:           math.Nextafter(256.0, 0), // (2^62 - 512) * r
+			sample:      (1 << 59) + 513,
+			granularity: r,
+			want:        288.0,
+		},
+		{
+			desc:        "fast path max value in expX-expG=61 binade above midpoint",
+			x:           math.Nextafter(256.0, 0), // (2^62 - 512) * r
+			sample:      (1 << 59) + 1025,
+			granularity: r,
+			want:        math.Nextafter(288.0, math.Inf(1)),
+		},
+		{
+			desc:        "fast path max value in expX-expG=61 binade at max sample ceiling",
+			x:           math.Nextafter(256.0, 0), // (2^62 - 512) * r
+			sample:      (1 << 60) - 1,
+			granularity: r,
+			want:        math.Nextafter(320.0, 0),
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign above midpoint avoids double rounding",
+			x:           256.0, // 2^62 * r
+			sample:      (1 << 56) + 516,
+			granularity: r,
+			want:        math.Nextafter(260.0, math.Inf(1)),
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign exact midpoint ties to even",
+			x:           256.0,
+			sample:      (1 << 56) + 512,
+			granularity: r,
+			want:        260.0,
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign below midpoint",
+			x:           256.0,
+			sample:      (1 << 56) + 511,
+			granularity: r,
+			want:        260.0,
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign exact midpoint odd lower neighbor ties up",
+			x:           256.0,
+			sample:      (1 << 56) + 1536,
+			granularity: r,
+			want:        260.0 + 2048.0*r,
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign below midpoint odd lower neighbor",
+			x:           256.0,
+			sample:      (1 << 56) + 1535,
+			granularity: r,
+			want:        math.Nextafter(260.0, math.Inf(1)),
+		},
+		{
+			desc:        "huge path expX-expG=62 near max sample same sign above midpoint",
+			x:           256.0,
+			sample:      (1 << 59) + 520,
+			granularity: r,
+			want:        math.Nextafter(288.0, math.Inf(1)),
+		},
+		{
+			desc:        "huge path expX-expG=62 same sign at max sample ceiling",
+			x:           256.0,
+			sample:      (1 << 60) - 1,
+			granularity: r,
+			want:        320.0,
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign cancellation above midpoint avoids double rounding",
+			x:           256.0,
+			sample:      -((1 << 56) + 767),
+			granularity: r,
+			want:        math.Nextafter(252.0, 0),
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign cancellation exact midpoint ties to even",
+			x:           256.0,
+			sample:      -((1 << 56) + 768),
+			granularity: r,
+			want:        252.0 - 1024.0*r,
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign cancellation below midpoint",
+			x:           256.0,
+			sample:      -((1 << 56) + 769),
+			granularity: r,
+			want:        252.0 - 1024.0*r,
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign small sample above midpoint",
+			x:           256.0,
+			sample:      -255,
+			granularity: r,
+			want:        256.0,
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign small sample exact midpoint ties to even",
+			x:           256.0,
+			sample:      -256,
+			granularity: r,
+			want:        256.0,
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign small sample below midpoint",
+			x:           256.0,
+			sample:      -257,
+			granularity: r,
+			want:        math.Nextafter(256.0, 0),
+		},
+		{
+			desc:        "huge path expX-expG=62 near max sample opposite sign cancellation",
+			x:           256.0,
+			sample:      -((1 << 59) + 767),
+			granularity: r,
+			want:        math.Nextafter(224.0, 0),
+		},
+		{
+			desc:        "huge path expX-expG=62 opposite sign at max sample ceiling",
+			x:           256.0,
+			sample:      -((1 << 60) - 1),
+			granularity: r,
+			want:        192.0,
+		},
+		{
+			desc:        "negative huge input opposite sign cancellation",
+			x:           -256.0,
+			sample:      (1 << 56) + 767,
+			granularity: r,
+			want:        math.Nextafter(-252.0, 0),
+		},
+		{
+			desc:        "zero input",
+			x:           0.0,
+			sample:      12345,
+			granularity: r,
+			want:        12345.0 * r,
+		},
+		{
+			desc:        "negative zero input",
+			x:           math.Copysign(0.0, -1),
+			sample:      -12345,
+			granularity: r,
+			want:        -12345.0 * r,
+		},
+		{
+			desc:        "subnormal input with min normal granularity",
+			x:           math.SmallestNonzeroFloat64,
+			sample:      5,
+			granularity: math.Exp2(-1022),
+			want:        5.0 * math.Exp2(-1022),
+		},
+		{
+			desc:        "max float64 with small granularity does not overflow",
+			x:           math.MaxFloat64,
+			sample:      -((1 << 59) + 1),
+			granularity: r,
+			want:        math.MaxFloat64,
+		},
+		{
+			desc:        "max float64 with large granularity subtracts cleanly",
+			x:           math.MaxFloat64,
+			sample:      -100,
+			granularity: math.Exp2(968),
+			want:        float64(((1<<56)-8)-100) * math.Exp2(968),
+		},
+		{
+			desc:        "max float64 overflow threshold below midpoint stays finite",
+			x:           math.MaxFloat64,
+			sample:      511,
+			granularity: math.Exp2(961),
+			want:        math.MaxFloat64,
+		},
+		{
+			desc:        "max float64 overflow threshold at midpoint ties to +Inf",
+			x:           math.MaxFloat64,
+			sample:      512,
+			granularity: math.Exp2(961),
+			want:        math.Inf(1),
+		},
+		{
+			desc:        "positive infinity passes through",
+			x:           math.Inf(1),
+			sample:      42,
+			granularity: r,
+			want:        math.Inf(1),
+		},
+		{
+			desc:        "negative infinity passes through",
+			x:           math.Inf(-1),
+			sample:      42,
+			granularity: r,
+			want:        math.Inf(-1),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := addGranularNoiseFloat64(tc.x, tc.sample, tc.granularity)
+			if math.Float64bits(got) != math.Float64bits(tc.want) {
+				t.Errorf("addGranularNoiseFloat64(%g, %d, %g) = %g (0x%016x), want %g (0x%016x)",
+					tc.x, tc.sample, tc.granularity, got, math.Float64bits(got), tc.want, math.Float64bits(tc.want))
+			}
+		})
+	}
+
+	if got := addGranularNoiseFloat64(math.NaN(), 42, r); !math.IsNaN(got) {
+		t.Errorf("addGranularNoiseFloat64(NaN, 42, %g) = %g, want NaN", r, got)
+	}
+}
+
+func TestAddGranularNoiseFloat64MatchesBigInt(t *testing.T) {
+	const expG = -54
+	granularity := math.Exp2(expG)
+
+	offsets := []int64{
+		0, 1, 127, 128, 129, 255, 256, 257, 511, 512, 513, 516, 767, 768, 769, 1023, 1024, 1025, 1535, 1536, 1537,
+	}
+	bases := []int64{
+		0, 1 << 53, 1 << 56, 1 << 59, (1 << 59) + (1 << 58),
+	}
+	var samples []int64
+	for _, b := range bases {
+		for _, off := range offsets {
+			if b+off < (1 << 60) {
+				samples = append(samples, b+off, -(b + off))
+			}
+		}
+	}
+	samples = append(samples, (1<<60)-1, -((1 << 60) - 1))
+
+	for _, expDiff := range []int{60, 61, 62, 63, 70} {
+		baseX := math.Exp2(float64(expG + expDiff))
+		xs := []float64{
+			baseX,
+			math.Nextafter(baseX, math.Inf(1)),
+			math.Nextafter(2*baseX, 0),
+			-baseX,
+			-math.Nextafter(baseX, math.Inf(1)),
+			-math.Nextafter(2*baseX, 0),
+		}
+		for _, x := range xs {
+			frac, exp := math.Frexp(x)
+			m := int64(math.Ldexp(frac, 53))
+			shift := uint(exp - 53 - expG)
+			iX := new(big.Int).Lsh(big.NewInt(m), shift)
+
+			for _, sample := range samples {
+				exactSum := new(big.Int).Add(iX, big.NewInt(sample))
+				bf := new(big.Float).SetPrec(53).SetMode(big.ToNearestEven).SetInt(exactSum)
+				f, _ := bf.Float64()
+				want := f * granularity
+
+				got := addGranularNoiseFloat64(x, sample, granularity)
+				if math.Float64bits(got) != math.Float64bits(want) {
+					t.Fatalf("addGranularNoiseFloat64(%g, %d, %g) = %g (0x%016x), want %g (0x%016x)",
+						x, sample, granularity, got, math.Float64bits(got), want, math.Float64bits(want))
+				}
 			}
 		}
 	}

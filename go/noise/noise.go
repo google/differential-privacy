@@ -83,6 +83,11 @@ type Noise interface {
 
 	// AddNoiseFloat64 noise to the specified float64 x so that the output is ε-differentially
 	// private given the L_0 and L_∞ sensitivities of the database.
+	//
+	// Callers must pass the sensitive value x directly rather than sampling noise with
+	// AddNoiseFloat64(0, ...) and adding x afterward. Adding x separately bypasses the discrete
+	// granularity rounding and exact noise addition performed internally, which can introduce
+	// floating-point precision loss and double rounding that break differential privacy guarantees.
 	AddNoiseFloat64(x float64, l0sensitivity int64, lInfSensitivity, epsilon, delta float64) (float64, error)
 
 	// Threshold returns the smallest threshold k needed in settings where the Noise instance

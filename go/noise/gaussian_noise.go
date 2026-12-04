@@ -58,6 +58,13 @@ func Gaussian() Noise {
 
 // AddNoiseFloat64 adds Gaussian noise to the specified float64, so that its
 // output is (ε,δ)-differentially private.
+//
+// Callers must pass the sensitive value x directly rather than sampling raw
+// noise with AddNoiseFloat64(0, ...) and adding x afterward. Because the
+// underlying binomial sample can exceed 2^53 in magnitude, sampling at x = 0
+// rounds the noise to float64 and drops low bits before x can be combined with
+// it, and adding x afterward bypasses the discrete granularity rounding and
+// exact addition in addGranularNoiseFloat64.
 func (gaussian) AddNoiseFloat64(x float64, l0Sensitivity int64, lInfSensitivity, epsilon, delta float64) (float64, error) {
 	if err := checkArgsGaussian(l0Sensitivity, lInfSensitivity, epsilon, delta); err != nil {
 		return 0, err
@@ -167,26 +174,92 @@ func checkArgsConfidenceIntervalGaussian(l0Sensitivity int64, lInfSensitivity, e
 	return checkArgsGaussian(l0Sensitivity, lInfSensitivity, epsilon, delta)
 }
 
+// addGranularNoiseFloat64 computes the exact IEEE 754 round-to-nearest-even of
+// (round(x / granularity) + sample) * granularity without converting sample to
+// float64 prematurely (which would cause double rounding when |sample| > 2^53).
+//
+// Requires:
+//   - granularity is a finite positive normal power of 2 (>= 2^-1022).
+//   - |sample| < 2^60.
+func addGranularNoiseFloat64(x float64, sample int64, granularity float64) float64 {
+	if math.IsNaN(x) || math.IsInf(x, 0) {
+		return x
+	}
+	if x == 0.0 {
+		return float64(sample) * granularity
+	}
+
+	expX := math.Ilogb(x)
+	expG := math.Ilogb(granularity)
+
+	// Fast path: |x / granularity| < 2^62.
+	//
+	// Because x is a float64 with exponent expX <= expG + 61, |x / granularity|
+	// is at most (2^62 - 512), so math.Round(x / granularity) fits strictly in
+	// (-2^62, 2^62). Since |sample| < 2^60, the exact integer sum iX + sample
+	// fits in int64 without overflow (|iX + sample| < 5 * 2^60 < 2^63).
+	// Converting the sum once to float64 and scaling by the exact power-of-2
+	// granularity performs a single IEEE 754 rounding.
+	if expX-expG <= 61 {
+		iX := int64(math.Round(x / granularity))
+		return float64(iX+sample) * granularity
+	}
+
+	// Huge-input path: |x / granularity| >= 2^62.
+	//
+	// Since x is a 53-bit IEEE 754 float64 with expX >= expG + 62, its least
+	// significant bit is at >= expG + 10, so iX = x / granularity is already an
+	// exact multiple of 2^10 = 1024 (bits 9..0 are all 0).
+	//
+	// Because |iX| >= 2^62 and |sample| < 2^60, the exact sum satisfies
+	// |iX + sample| > 2^62 - 2^60 > 2^61. In the worst-case binade (2^61, 2^62),
+	// the output LSB is bit 9 (512), the guard (halfway) bit G is bit 8 (256),
+	// and the sticky region S is bits 7..0 (0xff). In higher binades (>= 2^62),
+	// bits 7..0 lie strictly inside S.
+	//
+	// Folding any non-zero bits in the bottom 8 bits of |sample| into bit 7
+	// (0x80) leaves at most 53 active bits (positions 59..7), so converting the
+	// folded magnitude to float64 is exact. Because iX has bits 9..0 == 0, both
+	// addition and subtraction preserve all bits >= 8 and the non-zero status of
+	// bits 7..0, so the final hardware addition performs exact single rounding.
+	var u uint64
+	if sample < 0 {
+		u = 0 - uint64(sample)
+	} else {
+		u = uint64(sample)
+	}
+	if u&0xff != 0 {
+		u = (u &^ 0xff) | 0x80
+	}
+	sampleWithStickyBit := float64(u)
+	if sample < 0 {
+		sampleWithStickyBit = -sampleWithStickyBit
+	}
+	// Scaling by granularity cannot overflow since |u| < 2^60 and
+	// expG <= expX - 62 <= 1023 - 62 = 961, so |u * granularity| < 2^1021.
+	return x + sampleWithStickyBit*granularity
+}
+
 // addGaussianFloat64 adds Gaussian noise of scale σ to the specified float64.
 func addGaussianFloat64(x, sigma float64) float64 {
-	granularity := ceilPowerOfTwo(2.0 * sigma / binomialBound)
+	granularity := ceilPowerOfTwo(sigma / (binomialBound / 2.0))
 
 	// sqrtN is chosen in a way that places it in the interval between binomialBound
 	// and binomialBound / 2. This ensures that the respective binomial distribution
 	// consists of enough Bernoulli samples to closely approximate a Gaussian distribution.
-	sqrtN := 2.0 * sigma / granularity
+	sqrtN := 2.0 * (sigma / granularity)
 	sample := symmetricBinomial(sqrtN)
-	return roundToMultipleOfPowerOfTwo(x, granularity) + float64(sample)*granularity
+	return addGranularNoiseFloat64(x, sample, granularity)
 }
 
 // addGaussianInt64 adds Gaussian noise of scale σ to the specified int64.
 func addGaussianInt64(x int64, sigma float64) int64 {
-	granularity := ceilPowerOfTwo(2.0 * sigma / binomialBound)
+	granularity := ceilPowerOfTwo(sigma / (binomialBound / 2.0))
 
 	// sqrtN is chosen in a way that places it in the interval between binomialBound
 	// and binomialBound / 2. This ensures that the respective binomial distribution
 	// consists of enough Bernoulli samples to closely approximate a Gaussian distribution.
-	sqrtN := 2.0 * sigma / granularity
+	sqrtN := 2.0 * (sigma / granularity)
 	sample := symmetricBinomial(sqrtN)
 	if granularity < 1 {
 		return x + int64(math.Round(float64(sample)*granularity))
