@@ -16,7 +16,13 @@
 
 #include "algorithms/rand.h"
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <vector>
 
@@ -62,6 +68,36 @@ TEST_F(RandTest, UniformDouble) {
 TEST_F(RandTest, Geometric) {
   RunTest(Geometric, /*expected_mean=*/2, /*expected_var=*/2);
 }
+
+#if defined(__unix__) || defined(__APPLE__)
+TEST(SecureURBGTest, ForkedProcessesDrawDifferentValues) {
+  // Fill the buffer, so that the child process gets a copy of unused bytes.
+  SecureURBG::GetInstance()();
+
+  int fds[2];
+  ASSERT_EQ(pipe(fds), 0);
+  const pid_t pid = fork();
+  ASSERT_NE(pid, -1);
+  if (pid == 0) {
+    const uint64_t value = SecureURBG::GetInstance()();
+    const bool ok = write(fds[1], &value, sizeof(value)) == sizeof(value);
+    _exit(ok ? 0 : 1);
+  }
+  const uint64_t parent_value = SecureURBG::GetInstance()();
+
+  int status;
+  ASSERT_EQ(waitpid(pid, &status, 0), pid);
+  ASSERT_TRUE(WIFEXITED(status));
+  ASSERT_EQ(WEXITSTATUS(status), 0);
+  uint64_t child_value;
+  ASSERT_EQ(read(fds[0], &child_value, sizeof(child_value)),
+            sizeof(child_value));
+  close(fds[0]);
+  close(fds[1]);
+
+  EXPECT_NE(parent_value, child_value);
+}
+#endif
 
 }  // namespace
 }  // namespace differential_privacy
