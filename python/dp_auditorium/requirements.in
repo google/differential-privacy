@@ -1,6 +1,6 @@
 # Base requirements needed to generate `requirements.txt`. To compile, use the
 # command `python3 -m piptools compile` from this directory, and modify the
-# last line in the generated `requirements.txt` file to `setuptools~=69.0.3`
+# last line in the generated `requirements.txt` file to `setuptools>=78.1.1`
 # in order to include `setuptools` as one of the package requirements.
 absl-py~=1.0.0
 etils~=1.5.2
