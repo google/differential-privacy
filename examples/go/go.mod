@@ -10,4 +10,4 @@ require (
 // Use the current version of the Go DP Library.
 replace github.com/google/differential-privacy/go/v4 => ../../go
 
-require gonum.org/v1/gonum v0.16.0 // indirect
+require gonum.org/v1/gonum v0.17.0 // indirect
