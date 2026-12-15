@@ -45,14 +45,14 @@ python.toolchain(
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(
     artifacts = [
-        "com.google.auto.value:auto-value-annotations:1.11.0",
-        "com.google.auto.value:auto-value:1.11.0",
-        "com.google.guava:guava:33.4.5-jre",
+        "com.google.auto.value:auto-value-annotations:1.11.1",
+        "com.google.auto.value:auto-value:1.11.1",
+        "com.google.guava:guava:33.8.0-jre",
     ],
     repositories = [
+        "https://maven-central.storage-download.googleapis.com/maven2",
         "https://maven.google.com",
         "https://repo1.maven.org/maven2",
-        "https://jcenter.bintray.com/",
     ],
     strict_visibility = True,
 )
