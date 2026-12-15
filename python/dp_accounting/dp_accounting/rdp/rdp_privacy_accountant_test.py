@@ -474,6 +474,24 @@ class RdpPrivacyAccountantTest(
     self.assertAlmostEqual(accountant._rdp[0], 0.246603122)
     self.assertAlmostEqual(accountant._rdp[1], 2.0)
 
+  def test_compute_rdp_exponential_mechanism_zero_epsilon(self):
+    accountant = rdp_privacy_accountant.RdpAccountant()
+    accountant.compose(dp_event.GaussianDpEvent(1.0))
+    reference_rdp = accountant._rdp.copy()
+    accountant.compose(dp_event.ExponentialMechanismDpEvent(0.0))
+    np.testing.assert_array_equal(accountant._rdp, reference_rdp)
+
+  @parameterized.named_parameters(
+      ('exponential_mechanism', dp_event.ExponentialMechanismDpEvent(np.inf)),
+      ('epsilon_delta', dp_event.EpsilonDeltaDpEvent(np.inf, 0.0)),
+  )
+  def test_infinite_epsilon_event(self, event):
+    accountant = rdp_privacy_accountant.RdpAccountant()
+    accountant.compose(dp_event.GaussianDpEvent(1.0))
+    accountant.compose(event)
+    self.assertEqual(accountant.get_epsilon(1e-6), np.inf)
+    self.assertEqual(accountant.get_delta(1.0), 1.0)
+
   def test_permute_and_flip_matches_laplace(self):
     eps = 1.0
     alphas = [1.0, 2.0, 10.0, 100.0]
