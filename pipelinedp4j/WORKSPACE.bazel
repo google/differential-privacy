@@ -76,23 +76,23 @@ load(
 )
 
 # Maven
-BEAM_TAG = "2.63.0"
+BEAM_TAG = "2.78.0"
 
 SCALA_TAG = "2.13"
 
-SCALA_LIBRARY_TAG = "%s.16" % SCALA_TAG
+SCALA_LIBRARY_TAG = "%s.18" % SCALA_TAG
 
-SPARK_TAG = "3.5.5"
+SPARK_TAG = "3.5.10"
 
-JACKSON_TAG = "2.18.3"
+JACKSON_TAG = "2.23.0"
 
-GOOGLE_TRUTH_TAG = "1.4.4"
+GOOGLE_TRUTH_TAG = "1.4.5"
 
 maven_install(
     artifacts = [
         "com.google.privacy.differentialprivacy:differentialprivacy:4.0.0",
-        "com.google.protobuf:protobuf-kotlin:4.30.1",
-        "com.google.errorprone:error_prone_annotations:2.38.0",
+        "com.google.protobuf:protobuf-kotlin:4.37.0",
+        "com.google.errorprone:error_prone_annotations:2.53.0",
         "org.apache.beam:beam-sdks-java-core:%s" % BEAM_TAG,
         "org.apache.beam:beam-sdks-java-extensions-avro:%s" % BEAM_TAG,
         "org.apache.beam:beam-sdks-java-extensions-protobuf:%s" % BEAM_TAG,
@@ -133,7 +133,7 @@ maven_install(
         maven.artifact(
             "com.google.testparameterinjector",
             "test-parameter-injector",
-            "1.18",
+            "1.19",
             testonly = True,
         ),
         maven.artifact(
@@ -145,13 +145,13 @@ maven_install(
         maven.artifact(
             "org.mockito",
             "mockito-core",
-            "5.16.1",
+            "5.25.0",
             testonly = True,
         ),
         maven.artifact(
             "org.mockito.kotlin",
             "mockito-kotlin",
-            "5.4.0",
+            "6.4.0",
             testonly = True,
         ),
         maven.artifact(
@@ -169,7 +169,6 @@ maven_install(
     ],
     repositories = [
         "https://maven.google.com",
-        "https://jcenter.bintray.com",
         "https://repo.maven.apache.org/maven2",
         "https://repo1.maven.org/maven2",
     ],
