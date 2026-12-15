@@ -267,4 +267,4 @@ zipp==3.17.0
     #   importlib-metadata
 
 # The following packages are considered to be unsafe in a requirements file:
-setuptools~=69.0.3
+setuptools>=78.1.1
