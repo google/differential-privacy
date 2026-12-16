@@ -24,7 +24,7 @@ import com.google.privacy.differentialprivacy.pipelinedp4j.core.ContributionBoun
  * Be aware that the choice of contribution bounding level affects privacy guarantees because it
  * changes the effective privacy unit. Therefore choose it consciously and carefully.
  *
- * There are two contribution bounding levels that can be used in production:
+ * There are three contribution bounding levels that can be used in production:
  * 1. @property DATASET_LEVEL
  *
  *    Bounds the contributions of the privacy unit across the whole dataset, i.e. performs
@@ -90,21 +90,21 @@ sealed interface ContributionBoundingLevel {
     }
   }
 
-  class RECORD_LEVEL : ContributionBoundingLevel
+  data object RECORD_LEVEL : ContributionBoundingLevel
 }
 
 internal fun ContributionBoundingLevel.getMaxPartitionsContributed() =
   when (this) {
     is ContributionBoundingLevel.DATASET_LEVEL -> this.maxGroupsContributed
     is ContributionBoundingLevel.GROUP_LEVEL -> 1
-    is ContributionBoundingLevel.RECORD_LEVEL -> 1
+    ContributionBoundingLevel.RECORD_LEVEL -> 1
   }
 
 internal fun ContributionBoundingLevel.getMaxContributionsPerPartition() =
   when (this) {
     is ContributionBoundingLevel.DATASET_LEVEL -> this.maxContributionsPerGroup
     is ContributionBoundingLevel.GROUP_LEVEL -> this.maxContributionsPerGroup
-    is ContributionBoundingLevel.RECORD_LEVEL -> 1
+    ContributionBoundingLevel.RECORD_LEVEL -> 1
   }
 
 /**
@@ -117,5 +117,5 @@ internal fun ContributionBoundingLevel.toInternalContributionBoundingLevel() =
   when (this) {
     is ContributionBoundingLevel.DATASET_LEVEL -> InternalContributionBoundingLevel.DATASET_LEVEL
     is ContributionBoundingLevel.GROUP_LEVEL -> InternalContributionBoundingLevel.PARTITION_LEVEL
-    is ContributionBoundingLevel.RECORD_LEVEL -> InternalContributionBoundingLevel.RECORD_LEVEL
+    ContributionBoundingLevel.RECORD_LEVEL -> InternalContributionBoundingLevel.RECORD_LEVEL
   }

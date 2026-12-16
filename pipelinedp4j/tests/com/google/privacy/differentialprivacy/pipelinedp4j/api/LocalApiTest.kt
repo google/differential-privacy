@@ -1126,7 +1126,7 @@ class LocalApiTest {
       )
     val publicGroups = createPublicGroups(listOf("group1"))
     val query =
-      LocalQueryBuilder.from(data, { it.privacyUnit }, ContributionBoundingLevel.RECORD_LEVEL())
+      LocalQueryBuilder.from(data, { it.privacyUnit }, ContributionBoundingLevel.RECORD_LEVEL)
         .groupBy({ it.groupKey }, GroupsType.PublicGroups.create(publicGroups))
         .aggregateValue(
           { it.value },
@@ -1167,7 +1167,7 @@ class LocalApiTest {
       )
     val publicGroups = createPublicGroups(listOf("group1"))
     val query =
-      LocalQueryBuilder.from(data, { it.privacyUnit }, ContributionBoundingLevel.RECORD_LEVEL())
+      LocalQueryBuilder.from(data, { it.privacyUnit }, ContributionBoundingLevel.RECORD_LEVEL)
         .groupBy({ it.groupKey }, GroupsType.PublicGroups.create(publicGroups))
         .aggregateValue(
           { it.value },
