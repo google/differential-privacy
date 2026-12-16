@@ -1065,11 +1065,14 @@ class RdpAccountant(privacy_accountant.PrivacyAccountant):
           # numerically stable version of 1 - (1-delta_old)(1-delta_new)^count.
           log_term = np.log1p(-self._extra_delta) + count * np.log1p(-delta)
           self._extra_delta = -np.expm1(log_term)
-          # RDP of Randomized Response, see https://arxiv.org/pdf/1702.07476.
-          term1 = eps * orders
-          term2 = np.logaddexp(0, eps * (1 - 2 * orders))
-          term3 = np.logaddexp(0, eps)
-          self._rdp += count * (term1 + term2 - term3) / (orders - 1)
+          if np.isinf(eps):
+            self._rdp += np.inf
+          else:
+            # RDP of Randomized Response, see https://arxiv.org/pdf/1702.07476.
+            term1 = eps * orders
+            term2 = np.logaddexp(0, eps * (1 - 2 * orders))
+            term3 = np.logaddexp(0, eps)
+            self._rdp += count * (term1 + term2 - term3) / (orders - 1)
         return None
       case dp_event.GaussianDpEvent(noise_multiplier=sigma):
         if do_compose:
@@ -1095,12 +1098,18 @@ class RdpAccountant(privacy_accountant.PrivacyAccountant):
       case dp_event.ExponentialMechanismDpEvent(epsilon=eps):
         if do_compose:
           _check_nonnegative('epsilon', eps)
-          # zCDP bound from Section 3 of https://arxiv.org/pdf/2004.07223, plus
-          # epsilon-DP implies all orders are at most epsilon.
-          xi = (
-              eps / np.expm1(eps) - 1 - np.log(eps / np.expm1(eps)) - eps**2 / 8
-          )
-          self._rdp += count * np.minimum(xi + (eps**2 / 8) * orders, eps)
+          if np.isinf(eps):
+            self._rdp += np.inf
+          elif eps > 0:
+            # zCDP bound from Section 3 of https://arxiv.org/pdf/2004.07223,
+            # plus epsilon-DP implies all orders are at most epsilon.
+            xi = (
+                eps / np.expm1(eps)
+                - 1
+                - np.log(eps / np.expm1(eps))
+                - eps**2 / 8
+            )
+            self._rdp += count * np.minimum(xi + (eps**2 / 8) * orders, eps)
         return None
       case dp_event.PermuteAndFlipDpEvent(epsilon=eps):
         if do_compose:
