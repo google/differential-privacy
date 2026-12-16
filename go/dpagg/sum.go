@@ -322,9 +322,7 @@ func (bs *BoundedSumInt64) ThresholdedResult(thresholdDelta float64) (*int64, er
 	if err != nil {
 		return nil, err
 	}
-	// Rounding up the threshold when converting it to int64 to ensure that no DP guarantees
-	// are violated due to a result being returned that is less than the fractional threshold.
-	if result < int64(math.Ceil(threshold)) {
+	if !meetsInt64Threshold(result, threshold, 0) {
 		return nil, nil
 	}
 	return &result, nil

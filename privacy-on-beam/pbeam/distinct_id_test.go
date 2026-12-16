@@ -192,7 +192,7 @@ var distinctThresholdTestCases = []distinctThresholdTestCase{
 		aggregationDelta:        0.005,
 		partitionSelectionDelta: 0.005,
 		numPartitions:           25,
-		minAllowedValue:         int(math.Ceil(computeGaussianThreshold(25, 1, 1, 0.005, 0.005))),
+		minAllowedValue:         int(math.Ceil(computeGaussianThreshold(25, 1, 1, 0.005, 0.005) + 0.5)),
 	},
 	{
 		name:                    "Laplace",
@@ -201,7 +201,7 @@ var distinctThresholdTestCases = []distinctThresholdTestCase{
 		aggregationDelta:        0,
 		partitionSelectionDelta: 0.005,
 		numPartitions:           25,
-		minAllowedValue:         int(math.Ceil(computeLaplaceThreshold(25, 1, 1, 0, 0.005))),
+		minAllowedValue:         int(math.Ceil(computeLaplaceThreshold(25, 1, 1, 0, 0.005) + 0.5)),
 	},
 }
 
@@ -334,10 +334,10 @@ func TestDistinctPrivacyIDAddsNoise(t *testing.T) {
 		l0Sensitivity, lInfSensitivity := 1.0, 1.0
 		l1Sensitivity := l0Sensitivity * lInfSensitivity
 		thresholdTolerance := testutils.LaplaceTolerance(k, l1Sensitivity, tc.aggregationEpsilon)
-		numIDs := int(math.Ceil(computeLaplaceThreshold(int64(l0Sensitivity), lInfSensitivity, tc.aggregationEpsilon, tc.aggregationDelta, tc.partitionSelectionDelta) + thresholdTolerance))
+		numIDs := int(math.Ceil(computeLaplaceThreshold(int64(l0Sensitivity), lInfSensitivity, tc.aggregationEpsilon, tc.aggregationDelta, tc.partitionSelectionDelta) + 0.5 + thresholdTolerance))
 		if tc.noiseKind == gaussianNoise {
 			thresholdTolerance = testutils.GaussianTolerance(k, l0Sensitivity, lInfSensitivity, tc.aggregationEpsilon, tc.aggregationDelta)
-			numIDs = int(math.Ceil(computeGaussianThreshold(int64(l0Sensitivity), lInfSensitivity, tc.aggregationEpsilon, tc.aggregationDelta, tc.partitionSelectionDelta) + thresholdTolerance))
+			numIDs = int(math.Ceil(computeGaussianThreshold(int64(l0Sensitivity), lInfSensitivity, tc.aggregationEpsilon, tc.aggregationDelta, tc.partitionSelectionDelta) + 0.5 + thresholdTolerance))
 		}
 		// pairs{privacy_id, partition_key} contains {1,0}, {2,0}, …, {numIDs,0}.
 		pairs := testutils.MakePairsWithFixedV(numIDs, 0)

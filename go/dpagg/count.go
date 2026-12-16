@@ -200,9 +200,7 @@ func (c *Count) ThresholdedResult(thresholdDelta float64) (*int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Rounding up the threshold when converting it to int64 to ensure that no DP guarantees
-	// are violated due to a result being returned that is less than the fractional threshold.
-	if result < int64(math.Ceil(threshold)) {
+	if !meetsInt64Threshold(result, threshold, 0) {
 		return nil, nil
 	}
 	return &result, nil
@@ -239,11 +237,9 @@ func (c *Count) PreThresholdedResult(preThreshold int64, thresholdDelta float64)
 	if c.count < preThreshold {
 		return nil, nil
 	}
-	// Rounding up the threshold when converting it to int64 to ensure that no DP guarantees
-	// are violated due to a result being returned that is less than the fractional threshold.
-	if result < int64(math.Ceil(threshold))+(preThreshold-1) {
-		// PreThreshold is set to 1 as the default, we subtract it here so it has no effect.
-		// This subtraction also ensures that partition might be kept if preThreshold = count.
+	// PreThreshold is set to 1 as the default, so subtract 1 so it has no effect
+	// when unset and allows keeping partitions when preThreshold == count.
+	if !meetsInt64Threshold(result, threshold, preThreshold-1) {
 		return nil, nil
 	}
 	return &result, nil

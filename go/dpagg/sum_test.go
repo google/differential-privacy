@@ -1387,18 +1387,18 @@ func TestBoundedSumFloat64ResultSetsStateCorrectly(t *testing.T) {
 }
 
 func TestThresholdedResultInt64(t *testing.T) {
-	// ThresholdedResult outputs the result when it is more than the threshold (5.00001 using noNoise)
+	// ThresholdedResult outputs the result when it meets the adjusted threshold
+	// (4.9 using noNoise, ceil(4.9 + 0.5) = 6 for int64).
 	bs1 := getNoiselessBSI(t)
 	bs1.Add(1)
 	bs1.Add(2)
 	bs1.Add(3)
-	bs1.Add(4)
 	got, err := bs1.ThresholdedResult(0.1)
 	if err != nil {
 		t.Fatalf("Couldn't compute thresholded dp result: %v", err)
 	}
-	if got == nil || *got != 10 {
-		t.Errorf("ThresholdedResult(0.1): when 1, 2, 3, 4 were added got %v, want 10", got)
+	if got == nil || *got != 6 {
+		t.Errorf("ThresholdedResult(0.1): when 1, 2, 3 were added got %v, want 6", got)
 	}
 
 	// ThresholdedResult outputs nil when it is less than the threshold
@@ -1413,7 +1413,8 @@ func TestThresholdedResultInt64(t *testing.T) {
 		t.Errorf("ThresholdedResult(0.1): when 1,2 were added got %v, want nil", got)
 	}
 
-	// Edge case when noisy result is 5 and threshold is 5.00001, ThresholdedResult outputs nil.
+	// Edge case when noisy result is 5 and threshold is 4.9 (ceil(4.9 + 0.5) = 6),
+	// ThresholdedResult outputs nil.
 	bs3 := getNoiselessBSI(t)
 	bs3.Add(2)
 	bs3.Add(3)

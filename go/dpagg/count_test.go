@@ -421,17 +421,18 @@ func TestCountResultSetsStateCorrectly(t *testing.T) {
 }
 
 func TestCountThresholdedResult(t *testing.T) {
-	// ThresholdedResult outputs the result when it is greater than the threshold (5.00001 using noNoise)
+	// ThresholdedResult outputs the result when it meets the adjusted threshold
+	// (4.9 using noNoise, ceil(4.9 + 0.5) = 6 for int64).
 	c1 := getNoiselessCount(t)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 6; i++ {
 		c1.Increment()
 	}
 	got, err := c1.ThresholdedResult(tenten)
 	if err != nil {
 		t.Fatalf("Couldn't compute thresholded dp result: %v", err)
 	}
-	if got == nil || *got != 10 {
-		t.Errorf("ThresholdedResult(%f): after 10 entries got %v, want 10", tenten, got)
+	if got == nil || *got != 6 {
+		t.Errorf("ThresholdedResult(%f): after 6 entries got %v, want 6", tenten, got)
 	}
 
 	// ThresholdedResult outputs nil when it is less than the threshold
@@ -446,7 +447,8 @@ func TestCountThresholdedResult(t *testing.T) {
 		t.Errorf("ThresholdedResult(%f): after 2 entries got %v, want nil", tenten, got)
 	}
 
-	// Edge case when noisy result is 5 and threshold is 5.00001, ThresholdedResult outputs nil.
+	// Edge case when noisy result is 5 and threshold is 4.9 (ceil(4.9 + 0.5) = 6),
+	// ThresholdedResult outputs nil.
 	c3 := getNoiselessCount(t)
 	for i := 0; i < 5; i++ {
 		c3.Increment()
@@ -489,16 +491,26 @@ func TestCount_CountSmallerThanPreThresholdReturnsNil(t *testing.T) {
 
 // Tests that a count greater than the pre-threshold + DP threshold deterministically returns a non-nil result.
 func TestCount_CountGreaterThanPreThresholdReturnsResult(t *testing.T) {
-	// NoiselessCount has a DP threshold of 5.001. Using a Pre-Threshold of 10 means
-	// counts larger than 10 - 1 + 5.001 =14.001 should be deterministically kept.
+	// NoiselessCount has a DP threshold of 4.9, so ceil(4.9 + 0.5) = 6. With a
+	// pre-threshold of 10, counts >= 10 - 1 + 6 = 15 are kept and 14 is dropped.
 	c := getNoiselessCount(t)
 	c.IncrementBy(15)
 	res, err := c.PreThresholdedResult(10, 1e-5)
 	if err != nil {
-		t.Fatalf("Couldn't compute PreThresholdedResult: %v", err)
+		t.Fatalf("PreThresholdedResult(10, 1e-5) failed: %v", err)
 	}
-	if res == nil {
-		t.Errorf("PreThresholdedResult returned nil for a count greater than the pre-threshold")
+	if res == nil || *res != 15 {
+		t.Errorf("PreThresholdedResult(10, 1e-5) with count 15 = %v, want 15", res)
+	}
+
+	cDropped := getNoiselessCount(t)
+	cDropped.IncrementBy(14)
+	resDropped, err := cDropped.PreThresholdedResult(10, 1e-5)
+	if err != nil {
+		t.Fatalf("PreThresholdedResult(10, 1e-5) failed: %v", err)
+	}
+	if resDropped != nil {
+		t.Errorf("PreThresholdedResult(10, 1e-5) with count 14 = %d, want nil", *resDropped)
 	}
 }
 

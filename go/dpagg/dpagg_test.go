@@ -47,7 +47,7 @@ func ApproxEqual(x, y float64) bool {
 }
 
 // noNoise is a Noise instance that doesn't add noise to the data, and has a
-// threshold of 5.
+// threshold of 4.9.
 type noNoise struct {
 	noise.Noise
 }
@@ -61,7 +61,7 @@ func (noNoise) AddNoiseFloat64(x float64, _ int64, _, _, _ float64) (float64, er
 }
 
 func (noNoise) Threshold(_ int64, _, _, _, _ float64) (float64, error) {
-	return 5.00001, nil
+	return 4.9, nil
 }
 
 // If noNoise is not initialized with a noise distribution, confidence interval functions will return a default confidence interval, i.e [0,0].
