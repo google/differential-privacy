@@ -19,7 +19,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
+#include "absl/base/call_once.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 
@@ -121,11 +123,10 @@ class GeometricDistribution {
   explicit GeometricDistribution(double lambda);
 
  private:
-  const std::vector<double>& GetProbs(double lambda);
-
-  double lambda_;
+  // Immutable so the lazily cached probabilities for scale == 1.0 stay valid.
+  const double lambda_;
+  absl::once_flag probs_init_flag_;
   std::vector<double> probs_;
-  double cached_lambda_ = 0.0;
 };
 
 // DO NOT USE. Use LaplaceMechanism instead. LaplaceMechanism has an interface

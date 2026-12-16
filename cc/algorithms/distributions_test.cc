@@ -16,11 +16,14 @@
 
 #include "algorithms/distributions.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <thread>  // NOLINT(build/c++11)
 #include <unordered_map>
+#include <vector>
 
 #include "base/testing/status_matchers.h"
 #include "gmock/gmock.h"
@@ -34,8 +37,10 @@ namespace differential_privacy {
 namespace internal {
 namespace {
 
+using ::testing::Each;
 using ::testing::Gt;
 using ::testing::HasSubstr;
+using ::testing::IsTrue;
 using ::testing::Lt;
 using ::differential_privacy::base::testing::StatusIs;
 
@@ -534,6 +539,132 @@ TEST(GeometricDistribution, ImpossibleDoubles) {
   }
   // 61 ~ (exp(-2**53 * 1e-15))/2 * 1e6.
   EXPECT_GT(count, 0);
+}
+
+TEST(GeometricDistributionTest, ScaledSampleStats) {
+  // Effective lambda = (2 * -log(0.5)) / 2 = -log(0.5), so p = 0.5.
+  constexpr double kScale = 2.0;
+  std::unique_ptr<GeometricDistribution> dist =
+      GeometricDistribution::Builder()
+          .SetLambda(-kScale * std::log(0.5))
+          .Build()
+          .value();
+  constexpr int kNumScaledSamples = 100000;
+  std::vector<int64_t> samples(kNumScaledSamples);
+  std::generate(samples.begin(), samples.end(),
+                [&dist]() { return dist->Sample(kScale) + 1; });
+  EXPECT_NEAR(2.0, Mean(samples), 0.05);
+  EXPECT_NEAR(std::sqrt(2.0), std::sqrt(Variance(samples)), 0.1);
+}
+
+TEST(GeometricDistributionTest, ConcurrentSampleIsThreadSafe) {
+  std::unique_ptr<GeometricDistribution> dist =
+      GeometricDistribution::Builder().SetLambda(1e-6).Build().value();
+
+  constexpr int kNumThreads = 8;
+  constexpr int kSamplesPerThread = 1000;
+  std::atomic<int> ready{0};
+  std::atomic<bool> start{false};
+  std::vector<int> all_non_negative(kNumThreads, 1);
+  std::vector<std::thread> threads;
+  threads.reserve(kNumThreads);
+
+  for (int t = 0; t < kNumThreads; ++t) {
+    threads.emplace_back([&dist, &ready, &start, &all_non_negative, t]() {
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      for (int i = 0; i < kSamplesPerThread; ++i) {
+        if (dist->Sample() < 0) {
+          all_non_negative[t] = 0;
+        }
+      }
+    });
+  }
+
+  while (ready.load(std::memory_order_acquire) < kNumThreads) {
+  }
+  start.store(true, std::memory_order_release);
+
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  EXPECT_THAT(all_non_negative, Each(IsTrue()));
+}
+
+TEST(GeometricDistributionTest,
+     ConcurrentSampleWithDifferentScalesIsThreadSafe) {
+  std::unique_ptr<GeometricDistribution> dist =
+      GeometricDistribution::Builder().SetLambda(1e-6).Build().value();
+
+  constexpr int kNumThreads = 8;
+  constexpr int kSamplesPerThread = 1000;
+  std::atomic<int> ready{0};
+  std::atomic<bool> start{false};
+  std::vector<int> all_non_negative(kNumThreads, 1);
+  std::vector<std::thread> threads;
+  threads.reserve(kNumThreads);
+
+  for (int t = 0; t < kNumThreads; ++t) {
+    threads.emplace_back([&dist, &ready, &start, &all_non_negative, t]() {
+      const double scale = 1.0 + 0.5 * t;
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      for (int i = 0; i < kSamplesPerThread; ++i) {
+        if (dist->Sample(i % 2 == 0 ? 1.0 : scale) < 0) {
+          all_non_negative[t] = 0;
+        }
+      }
+    });
+  }
+
+  while (ready.load(std::memory_order_acquire) < kNumThreads) {
+  }
+  start.store(true, std::memory_order_release);
+
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  EXPECT_THAT(all_non_negative, Each(IsTrue()));
+}
+
+TEST(LaplaceDistributionTest, ConcurrentSampleIsThreadSafe) {
+  std::unique_ptr<LaplaceDistribution> dist = LaplaceDistribution::Builder()
+                                                  .SetEpsilon(1.0)
+                                                  .SetSensitivity(1.0)
+                                                  .Build()
+                                                  .value();
+
+  constexpr int kNumThreads = 8;
+  constexpr int kSamplesPerThread = 1000;
+  std::atomic<int> ready{0};
+  std::atomic<bool> start{false};
+  std::vector<int> all_finite(kNumThreads, 1);
+  std::vector<std::thread> threads;
+  threads.reserve(kNumThreads);
+
+  for (int t = 0; t < kNumThreads; ++t) {
+    threads.emplace_back([&dist, &ready, &start, &all_finite, t]() {
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      for (int i = 0; i < kSamplesPerThread; ++i) {
+        if (!std::isfinite(dist->Sample())) {
+          all_finite[t] = 0;
+        }
+      }
+    });
+  }
+
+  while (ready.load(std::memory_order_acquire) < kNumThreads) {
+  }
+  start.store(true, std::memory_order_release);
+
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  EXPECT_THAT(all_finite, Each(IsTrue()));
 }
 
 }  // namespace

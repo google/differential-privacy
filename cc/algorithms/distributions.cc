@@ -16,12 +16,14 @@
 #include "algorithms/distributions.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <vector>
 
+#include "absl/base/call_once.h"
 #include "absl/memory/memory.h"
 #include "absl/random/random.h"
 #include "absl/status/status.h"
@@ -45,6 +47,36 @@ static constexpr double kPi = 3.14159265358979323846;
 // probability of such an event will be roughly 2^-45 or less, if the square
 // root is set to 2^57.
 static constexpr double kBinomialBound = (double)(1LL << 57);
+
+constexpr int kMaxGeometricBits = 63;
+
+// Computes the per-bit branching probabilities
+// P(Right) = 1 / (1 + exp(2^i * lambda)) for i in [0, 63), stopping once
+// 2^i * lambda > 100 where P(Right) is negligible. Returns the number of
+// entries written into `probs`.
+int FillGeometricProbs(double lambda,
+                       std::array<double, kMaxGeometricBits>& probs) {
+  if (!(lambda >= 0.0) || std::isinf(lambda)) {
+    return 0;
+  }
+  int count = 0;
+  for (int i = 0; i < kMaxGeometricBits; ++i) {
+    double c = lambda * (1LL << i);
+    if (c > 100) {
+      // If c is large, exp(c) is huge and 1 / (exp(c) + 1) is close to 0, no
+      // need to compute them.
+      break;
+    }
+    probs[count++] = 1.0 / (std::exp(c) + 1);
+  }
+  return count;
+}
+
+std::vector<double> ComputeGeometricProbs(double lambda) {
+  std::array<double, kMaxGeometricBits> probs;
+  const int count = FillGeometricProbs(lambda, probs);
+  return std::vector<double>(probs.begin(), probs.begin() + count);
+}
 
 // Approximates the probability of a random sample m + n / 2 drawn from a
 // binomial distribution of n Bernoulli trials that have a success probability
@@ -185,30 +217,10 @@ double GeometricDistribution::GetUniformDouble() { return UniformDouble(); }
 
 int64_t GeometricDistribution::Sample() { return Sample(1.0); }
 
-const std::vector<double>& GeometricDistribution::GetProbs(double lambda) {
-  if (probs_.empty() || lambda != cached_lambda_) {
-    probs_.clear();
-    probs_.reserve(63);
-    for (int i = 0; i < 63; ++i) {
-      double c = lambda * (1LL << i);
-      if (c > 100) {
-        // If c is large, exp(c) is huge and 1 / (exp(c) + 1) is close to 0, no
-        // need to compute them.
-        break;
-      } else {
-        probs_.push_back(1.0 / (std::exp(c) + 1));
-      }
-    }
-    cached_lambda_ = lambda;
-  }
-  return probs_;
-}
-
 int64_t GeometricDistribution::Sample(double scale) {
   if (lambda_ == std::numeric_limits<double>::infinity()) {
     return 0;
   }
-  double lambda = lambda_ / scale;
   // Samples an integer in [0, 2^63 - 1] from a Geometric distribution (q =
   // e^-lambda). lambda is order of 2^-40, see the comment to
   // kLaplaceGranularityParam.
@@ -244,16 +256,29 @@ int64_t GeometricDistribution::Sample(double scale) {
   // the result. This is mathematically equivalent to moving the left boundary
   // of our search space (L = L + d). Leaving it as 0 is equivalent to narrowing
   // the right boundary.
-
-  const std::vector<double>& probs = GetProbs(lambda);
-
-  int64_t result = 0;
-  for (int i = probs.size() - 1; i >= 0; --i) {
-    if (GetUniformDouble() < probs[i]) {
-      result |= (1LL << i);
+  auto sample_from = [this](const auto& probs, int num_probs) {
+    int64_t result = 0;
+    for (int i = num_probs - 1; i >= 0; --i) {
+      if (GetUniformDouble() < probs[i]) {
+        result |= (1LL << i);
+      }
     }
+    return result;
+  };
+
+  // Lazily cache branching probabilities only for the unscaled hot path
+  // (scale == 1.0, used by Sample() and LaplaceDistribution::Sample()).
+  // Scaled calls (scale != 1.0) are rare, so compute them into a stack-local
+  // buffer to avoid shared mutable state and synchronization overhead.
+  if (scale == 1.0) {
+    absl::call_once(probs_init_flag_,
+                    [this]() { probs_ = ComputeGeometricProbs(lambda_); });
+    return sample_from(probs_, static_cast<int>(probs_.size()));
   }
-  return result;
+
+  std::array<double, kMaxGeometricBits> scaled_probs;
+  const int num_probs = FillGeometricProbs(lambda_ / scale, scaled_probs);
+  return sample_from(scaled_probs, num_probs);
 }
 
 double GeometricDistribution::Lambda() { return lambda_; }
