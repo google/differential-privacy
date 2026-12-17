@@ -1,29 +1,38 @@
-# Base requirements needed to generate `requirements.txt`. To compile, use the
-# command `python3 -m piptools compile` from this directory, and modify the
-# last line in the generated `requirements.txt` file to `setuptools>=78.1.1`
-# in order to include `setuptools` as one of the package requirements.
-absl-py~=1.0.0
-etils~=1.5.2
-# v0.1.7 uses `dataclass.kw_only` which is unsupported in Python 3.9
-google-vizier~=0.1.6
-importlib-metadata~=7.0.1
-numpy~=1.26.3
-scipy~=1.11.4
-tensorflow~=2.15.0
-tensorflow-probability~=0.23.0
-typing-extensions~=4.9.0
-# Required to run on older Ubuntu machines.
-urllib3~=1.26.18
-# Used only for google-vizier compatibility.
-equinox~=0.11.3
-flax~=0.8.0
-jax~=0.4.23
-jaxlib~=0.4.23
-jaxopt~=0.8.3
-google-api-core~=2.15.0
-googleapis-common-protos~=1.56.4
-pysqlite3~=0.5.2
-# Used for multi-platform compatibility.
-tensorflow-io-gcs-filesystem~=0.36.0
-pipeline-dp
-python-dp
+# Base requirements needed to generate `requirements.txt` and
+# `requirements_lock.txt`. To recompile with Python 3.10:
+#
+#   uv pip compile requirements.in --python-version 3.10 \
+#     --no-strip-extras --no-header --no-emit-index-url -o requirements.txt
+#
+# And for Bazel `pip.parse` (excluding `pipeline-dp` and `python-dp`, which are
+# not part of the Bazel build targets):
+#
+#   grep -vE '^(pipeline-dp|python-dp)' requirements.in | \
+#     uv pip compile - --python-version 3.10 --no-strip-extras \
+#       --generate-hashes --no-header --no-emit-index-url --no-annotate \
+#       -o requirements_lock.txt
+absl-py>=2.0.0
+# Cap etils<1.13 to avoid pulling gcsfs / google-cloud-storage via etils[epath].
+etils[epath,epy]>=1.7.0,<1.13
+google-vizier>=0.1.24
+numpy>=1.26.3,<2.0.0
+scipy>=1.11.4,<1.16.0
+# TF 2.21.0 is the latest release compatible with NumPy 1.26.x on Python 3.10.
+tensorflow>=2.21.0,<2.22.0
+keras>=3.12.0,<3.13.0
+tensorflow-probability>=0.25.0
+typing-extensions>=4.12.0
+# Used only for google-vizier compatibility (optax>=0.2 dropped chex).
+chex>=0.1.87
+equinox>=0.13.0
+flax>=0.10.0,<0.11.0
+jax>=0.6.0,<0.7.0
+jaxlib>=0.6.0,<0.7.0
+jaxopt>=0.8.3
+googleapis-common-protos>=1.65.0
+pysqlite3>=0.5.4
+# Cap sqlalchemy<2.0.49 so prebuilt cp310 Linux x86_64 wheels are available.
+sqlalchemy>=2.0.0,<2.0.49
+setuptools>=78.1.1
+pipeline-dp>=0.2.1
+python-dp>=1.1.4

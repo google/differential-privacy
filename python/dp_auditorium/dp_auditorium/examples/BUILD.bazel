@@ -48,6 +48,7 @@ py_test(
         "@auditorium_py_pip_deps//google_vizier",
         "@auditorium_py_pip_deps//numpy",
         # Needed to fix strange dependency bugs in Vizier. Order is important!
+        "@auditorium_py_pip_deps//chex",
         "@auditorium_py_pip_deps//equinox",
         "@auditorium_py_pip_deps//flax",
         "@auditorium_py_pip_deps//googleapis_common_protos",
