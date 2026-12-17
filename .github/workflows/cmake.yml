@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake protobuf-compiler libssl-dev
+          sudo apt-get install -y cmake libssl-dev
       - name: Configure and Build C++ with CMake
         run: |
           cmake -S . -B build

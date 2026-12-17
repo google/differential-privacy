@@ -1,18 +1,10 @@
 include(FetchContent)
 
-# Abseil
-FetchContent_Declare(
-  abseil-cpp
-  GIT_REPOSITORY https://github.com/abseil/abseil-cpp.git
-  GIT_TAG         20260107.0
-)
-FetchContent_MakeAvailable(abseil-cpp)
-
 # GoogleTest
 FetchContent_Declare(
   googletest
   GIT_REPOSITORY https://github.com/google/googletest.git
-  GIT_TAG        v1.17.0  # April 30 2025
+  GIT_TAG        v1.18.0
 )
 
 FetchContent_MakeAvailable(googletest)

@@ -18,12 +18,12 @@ bazelisk build ...
 ```
 ### CMake
 
-Note: CMake build is experimental. It was tested on Ubuntu 22.04.
+Note: CMake build is experimental. It is tested on Ubuntu in GitHub Actions CI.
 
 Before building, we need to install dependencies via the following command:
 
 ```
-sudo apt install -y cmake protobuf-compiler libssl-dev
+sudo apt install -y cmake libssl-dev
 ```
 
 To build the library, we need to follow the following steps:
