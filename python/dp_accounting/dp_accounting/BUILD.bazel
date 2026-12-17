@@ -65,6 +65,7 @@ py_test(
         ":dp_event",
         ":mechanism_calibration",
         ":privacy_accountant",
+        "//dp_accounting/pld:pld_privacy_accountant",
         "@accounting_py_pip_deps//absl_py",
         "@accounting_py_pip_deps//attrs",
         "@accounting_py_pip_deps//numpy",
