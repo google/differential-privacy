@@ -402,6 +402,34 @@ func TestSumExpPowers(t *testing.T) {
 			want:      100,
 		},
 		{
+			name:      "tiny epsilon with O(1) exponent sum, minPower=0",
+			epsilon:   1e-17,
+			minPower:  0,
+			numPowers: 100000000000000000,
+			want:      (math.E - 1) / 1e-17,
+		},
+		{
+			name:      "tiny epsilon with O(1) exponent sum, minPower=1",
+			epsilon:   1e-17,
+			minPower:  1,
+			numPowers: 100000000000000000,
+			want:      (math.E - 1) / 1e-17,
+		},
+		{
+			name:      "tiny epsilon with O(1) exponent sum, negative powers",
+			epsilon:   1e-17,
+			minPower:  -100000000000000000,
+			numPowers: 100000000000000000,
+			want:      (1 - math.Exp(-1)) / 1e-17,
+		},
+		{
+			name:      "MinInt64 minPower avoids int64 underflow",
+			epsilon:   1,
+			minPower:  math.MinInt64,
+			numPowers: 1,
+			want:      0,
+		},
+		{
 			name:      "large epsilon, positive powers",
 			epsilon:   math.MaxFloat64,
 			minPower:  1,
@@ -716,6 +744,212 @@ func TestPreAggSelectPartitionResultSetsStateCorrectly(t *testing.T) {
 
 	if s.state != resultReturned {
 		t.Errorf("PreAggSelectPartition should have its state set to ResultReturned, got %v, want ResultReturned", s.state)
+	}
+}
+
+func TestPreAggSelectPartitionStrictDeltaSuppressesSingleton(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		maxPartitionsContributed int64
+	}{
+		{name: "magic_partition_selection", maxPartitionsContributed: 3},
+		{name: "gaussian_thresholding", maxPartitionsContributed: 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const numTrials = 200
+			opts := &PreAggSelectPartitionOptions{
+				Epsilon:                  1.0,
+				Delta:                    1e-15,
+				MaxPartitionsContributed: tc.maxPartitionsContributed,
+			}
+			for trial := 0; trial < numTrials; trial++ {
+				s, err := NewPreAggSelectPartition(opts)
+				if err != nil {
+					t.Fatalf("Couldn't initialize PreAggSelectPartition: %v", err)
+				}
+				if err := s.Increment(); err != nil {
+					t.Fatalf("Couldn't increment PreAggSelectPartition: %v", err)
+				}
+				keep, err := s.ShouldKeepPartition()
+				if err != nil {
+					t.Fatalf("Couldn't compute ShouldKeepPartition: %v", err)
+				}
+				if keep {
+					t.Fatalf("ShouldKeepPartition kept singleton partition on trial %d with Delta=1e-15, MaxPartitionsContributed=%d",
+						trial, tc.maxPartitionsContributed)
+				}
+			}
+			// Verify the threshold is finite rather than +Inf: a partition with 1000
+			// privacy units is >20σ above the ~285 Gaussian threshold (and above the
+			// ~210 magic partition selection hard threshold) and must be kept.
+			for trial := 0; trial < 20; trial++ {
+				s, err := NewPreAggSelectPartition(opts)
+				if err != nil {
+					t.Fatalf("Couldn't initialize PreAggSelectPartition: %v", err)
+				}
+				if err := s.IncrementBy(1000); err != nil {
+					t.Fatalf("Couldn't increment PreAggSelectPartition: %v", err)
+				}
+				keep, err := s.ShouldKeepPartition()
+				if err != nil {
+					t.Fatalf("Couldn't compute ShouldKeepPartition: %v", err)
+				}
+				if !keep {
+					t.Fatalf("ShouldKeepPartition dropped large partition (count=1000) on trial %d with Delta=1e-15, MaxPartitionsContributed=%d",
+						trial, tc.maxPartitionsContributed)
+				}
+			}
+		})
+	}
+}
+
+func TestPreAggSelectPartitionKeepPartitionProbabilitySmallParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		l0Sensitivity int64
+		epsilon       float64
+		delta         float64
+		want          map[int64]float64
+	}{
+		{
+			name:          "small epsilon and small delta without cancellation",
+			l0Sensitivity: 3,
+			epsilon:       1e-17,
+			delta:         1e-17,
+			want: map[int64]float64{
+				0:                      0,
+				1:                      1e-17 / 3,
+				2:                      2e-17 / 3,
+				121639532432449297:     0.5,
+				2 * 121639532432449297: 1,
+				math.MaxInt64:          1,
+			},
+		},
+		{
+			name:          "tiny epsilon tail sum without premature saturation",
+			l0Sensitivity: 1,
+			epsilon:       1e-17,
+			delta:         1e-20,
+			want: map[int64]float64{
+				621660610108486401:                      0.5,
+				621660610108486401 + 524000000000000000: 0.998344571325,
+				math.MaxInt64:                           1,
+			},
+		},
+		{
+			name:          "subnormal per-partition epsilon underflow",
+			l0Sensitivity: 2,
+			epsilon:       math.SmallestNonzeroFloat64,
+			delta:         1e-5,
+			want: map[int64]float64{
+				0:             0,
+				1:             0.5e-5,
+				2:             1e-5,
+				200000:        1,
+				math.MaxInt64: 1,
+			},
+		},
+		{
+			name:          "subnormal epsilon without 1/pEpsilon overflow",
+			l0Sensitivity: 1,
+			epsilon:       math.SmallestNonzeroFloat64,
+			delta:         1e-5,
+			want: map[int64]float64{
+				0:             0,
+				1:             1e-5,
+				50000:         0.5,
+				100000:        1,
+				math.MaxInt64: 1,
+			},
+		},
+		{
+			name:          "crossover nCr exceeding MaxInt64",
+			l0Sensitivity: 3,
+			epsilon:       1e-18,
+			delta:         1e-100,
+			want: map[int64]float64{
+				0: 0,
+				1: 1e-100 / 3,
+				2: 2e-100 / 3,
+			},
+		},
+		{
+			name:          "crossover nCr equal to float64(MaxInt64)",
+			l0Sensitivity: 1,
+			epsilon:       1e-40,
+			delta:         math.Exp2(-64),
+			want: map[int64]float64{
+				1:             math.Exp2(-64),
+				math.MaxInt64: 0.5,
+			},
+		},
+		{
+			name:          "crossover nCr just below float64(MaxInt64)",
+			l0Sensitivity: 1,
+			epsilon:       1e-40,
+			delta:         math.Nextafter(math.Exp2(-64), 1),
+			want: map[int64]float64{
+				1:             math.Nextafter(math.Exp2(-64), 1),
+				math.MaxInt64: 0.5,
+			},
+		},
+		{
+			name:          "smallest normal per-partition delta without overflow",
+			l0Sensitivity: 1,
+			epsilon:       1,
+			delta:         0x1p-1022,
+			want: map[int64]float64{
+				1:   0x1p-1022,
+				708: 0.391510326604,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for idCount, wantProb := range tc.want {
+				gotProb, err := keepPartitionProbability(idCount, tc.l0Sensitivity, tc.epsilon, tc.delta)
+				if err != nil {
+					t.Fatalf("keepPartitionProbability(%d, %d, %e, %e) unexpected error: %v",
+						idCount, tc.l0Sensitivity, tc.epsilon, tc.delta, err)
+				}
+				if gotProb < 0 || gotProb > 1 || math.IsNaN(gotProb) {
+					t.Fatalf("keepPartitionProbability(%d, %d, %e, %e) = %v, want in [0, 1]",
+						idCount, tc.l0Sensitivity, tc.epsilon, tc.delta, gotProb)
+				}
+				if !approxEqual(gotProb, wantProb) {
+					t.Errorf("keepPartitionProbability(%d, %d, %e, %e) = %e, want %e",
+						idCount, tc.l0Sensitivity, tc.epsilon, tc.delta, gotProb, wantProb)
+				}
+			}
+		})
+	}
+}
+
+func TestPreAggSelectPartitionSubnormalDeltaError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		l0Sensitivity int64
+		idCount       int64
+	}{
+		{name: "subnormal pDelta > 0 at count 711", l0Sensitivity: 1, idCount: 711},
+		{name: "pDelta underflows to 0", l0Sensitivity: 2, idCount: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := keepPartitionProbability(tc.idCount, tc.l0Sensitivity, 1, math.SmallestNonzeroFloat64); err == nil {
+				t.Errorf("keepPartitionProbability(%d, %d, 1, SmallestNonzeroFloat64) got nil err, want error",
+					tc.idCount, tc.l0Sensitivity)
+			}
+			s, err := NewPreAggSelectPartition(&PreAggSelectPartitionOptions{
+				Epsilon:                  1,
+				Delta:                    math.SmallestNonzeroFloat64,
+				MaxPartitionsContributed: tc.l0Sensitivity,
+			})
+			if err != nil {
+				t.Fatalf("Couldn't initialize PreAggSelectPartition: %v", err)
+			}
+			if _, err := s.GetHardThreshold(); err == nil {
+				t.Errorf("GetHardThreshold() with subnormal per-partition delta got nil err, want error")
+			}
+		})
 	}
 }
 

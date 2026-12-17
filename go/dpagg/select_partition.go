@@ -303,10 +303,11 @@ func sumExpPowers(epsilon float64, minPower, numPowers int64) (float64, error) {
 	if math.IsInf(expEpsilonPow(minPower), 1) {
 		return math.Inf(1), nil
 	}
-	// In the case ε=0, sumExpPowers is simply numPowers. We use exp(-ε) = 1 to
-	// identify this case because our closed form solutions would otherwise
-	// result in division by 0 under finite precision arithmetic.
-	if math.Exp(-epsilon) == 1 {
+	// In the case ε=0, sumExpPowers is simply numPowers. We guard on
+	// -math.Expm1(-ε) == 0 rather than math.Exp(-ε) == 1 because the latter
+	// triggers for all ε <= ~5.55e-17 even when numPowers*ε is O(1) or larger.
+	denom := -math.Expm1(-epsilon)
+	if denom == 0 {
 		return float64(numPowers), nil
 	}
 
@@ -316,29 +317,35 @@ func sumExpPowers(epsilon float64, minPower, numPowers int64) (float64, error) {
 	// The typical closed form formula is:
 	//   exp(minPower*ε) * (exp(numPowers*ε) - 1) / (exp(ε) - 1)
 	//
-	// In our setting, it is OK to return +∞ but not OK to return NaN. We use the
-	// following mathematically equivalent formulas to avoid returning NaN when
-	// using our finite precision arithmetic:
-	//   exp((minPower-1)*ε) * (exp(numPowers*ε) - 1) / (1 - exp(-ε))               (1)
-	//   (exp((numPowers+minPower-1)*ε) - exp((minPower-1)*ε)) / (1 - exp(-ε))      (2)
+	// In our setting, it is OK to return +∞ but not OK to return NaN, and we
+	// must avoid catastrophic cancellation for tiny ε. Letting denom = 1 - exp(-ε)
+	// = -expm1(-ε) in (0, 1], we use three mathematically equivalent formulas:
+	//   exp((minPower-1)*ε) * expm1(numPowers*ε) / denom                      (1)
+	//   exp(maxPower*ε) * (-expm1(-numPowers*ε) / denom)                      (2)
+	//   (expm1(maxPower*ε) - expm1((minPower-1)*ε)) / denom                   (3)
+	// where maxPower = minPower + numPowers - 1.
 	//
-	// We use (1) when minPower >= 1. In that case, (exp(numPowers*ε) - 1) is
-	// the only potentially infinite term. The other two terms satisfy
-	// exp((minPower-1) * ε) >= 1 and 0 < (1 - exp(-ε)) <= 1. The
-	// multiplication and division operations involving these other two
-	// terms increase the result. Thus, the result is never NaN, and +∞ is
-	// returned only when necessary.
+	// We use (1) when minPower >= 1: exp((minPower-1)*ε) >= 1 is finite (since
+	// exp(minPower*ε) is finite) and expm1(numPowers*ε) > 0, so the result is
+	// never NaN and +∞ is returned only when necessary.
 	//
-	// We use (2) when minPower < 1. In that case, 0 <= exp((minPower-1)*ε) < 1,
-	// so the numerator
-	//   (exp((numPowers+minPower-1)*ε) - exp((minPower-1)*ε))
-	// is never NaN, and is only +∞ when necessary. The denominator in (2)
-	// satisfies 0 < (1-exp(-ε)) <= 1. The result of (2) is never NaN and
-	// only achieves +∞ when necessary overall.
+	// When minPower <= 0, maxPower = minPower + (numPowers - 1) cannot overflow
+	// int64. If maxPower < 0, we use (2): exp(maxPower*ε) in [0, 1] and
+	// -expm1(-numPowers*ε) / denom in [1, numPowers], avoiding both overflow
+	// and spurious underflow.
+	//
+	// Otherwise (minPower <= 0 and maxPower >= 0), minPower - 1 >= -MaxInt64
+	// cannot underflow int64, expm1(maxPower*ε) >= 0, and
+	// -expm1((minPower-1)*ε) in (0, 1], so (3) adds two non-negative terms with
+	// no cancellation, never produces NaN, and returns +∞ only when necessary.
 	if minPower >= 1 {
-		return expEpsilonPow(minPower-1) * (expEpsilonPow(numPowers) - 1) / (1 - expEpsilonPow(-1)), nil
+		return expEpsilonPow(minPower-1) * math.Expm1(float64(numPowers)*epsilon) / denom, nil
 	}
-	return (expEpsilonPow(numPowers+minPower-1) - expEpsilonPow(minPower-1)) / (1 - expEpsilonPow(-1)), nil
+	maxPower := minPower + (numPowers - 1)
+	if maxPower < 0 {
+		return expEpsilonPow(maxPower) * (-math.Expm1(-float64(numPowers)*epsilon) / denom), nil
+	}
+	return (math.Expm1(float64(maxPower)*epsilon) - math.Expm1(float64(minPower-1)*epsilon)) / denom, nil
 }
 
 // keepPartitionProbability calculates the value of keepPartitionProbability
@@ -350,6 +357,19 @@ func keepPartitionProbability(idCount, l0Sensitivity int64, epsilon, delta float
 	// Per-partition (ε,δ) privacy loss.
 	pEpsilon := epsilon / float64(l0Sensitivity)
 	pDelta := delta / float64(l0Sensitivity)
+	// Reject subnormal per-partition delta (< 2^-1022): for all normal pDelta,
+	// both the crossover ratio and region-1 sumExpPowers are bounded by
+	// 1/pDelta <= 2^1022 < MaxFloat64, preventing +Inf overflow and ensuring
+	// GetHardThreshold terminates.
+	if pDelta < 0x1p-1022 {
+		return 0, fmt.Errorf("keepPartitionProbability: per-partition delta (%e) must be at least 2^-1022", pDelta)
+	}
+
+	// When pEpsilon underflows to 0, both recurrence regions simplify to min(idCount*pDelta, 1).
+	negExpm1 := -math.Expm1(-pEpsilon)
+	if negExpm1 == 0 {
+		return math.Min(float64(idCount)*pDelta, 1), nil
+	}
 
 	// In keepPartitionProbability's recurrence formula (see Theorem 1 in the
 	// [Differentially private partition selection paper]), argument selection in
@@ -357,8 +377,14 @@ func keepPartitionProbability(idCount, l0Sensitivity int64, epsilon, delta float
 	// region of the domain, (2) on the second region of the domain, and (3)
 	// (i.e., the value 1) on the highest region of the domain. We denote by nCr
 	// the crossover point in the domain from (1) to (2).
-	nCr := int64(1 + math.Floor((1/pEpsilon)*math.Log(
-		(1+math.Exp(-pEpsilon)*(2*pDelta-1))/(pDelta*(1+math.Exp(-pEpsilon))))))
+	// Rewrite the log argument as 1 + (1 - exp(-pEpsilon))*(1 - pDelta) / (pDelta*(1 + exp(-pEpsilon)))
+	// via Expm1/Log1p to avoid 1 - exp(-pEpsilon) cancellation for tiny pEpsilon.
+	nCrFloat := 1 + math.Floor(math.Log1p(
+		(negExpm1*(1-pDelta))/(pDelta*(1+math.Exp(-pEpsilon))))/pEpsilon)
+	nCr := int64(math.MaxInt64)
+	if nCrFloat < float64(math.MaxInt64) {
+		nCr = int64(nCrFloat)
+	}
 
 	if idCount <= nCr {
 		// Closed form solution of keepPartitionProbability(n) on [0, nCr].
@@ -366,14 +392,14 @@ func keepPartitionProbability(idCount, l0Sensitivity int64, epsilon, delta float
 		if err != nil {
 			return 0, err
 		}
-		return pDelta * sum, nil
+		return math.Min(math.Max(pDelta*sum, 0), 1), nil
 	}
 
 	sum, err := sumExpPowers(pEpsilon, 0, nCr)
 	if err != nil {
 		return 0, err
 	}
-	selectPartitionPrNCr := pDelta * sum
+	selectPartitionPrNCr := math.Min(math.Max(pDelta*sum, 0), 1)
 	// Compute form solution of keepPartitionProbability(n) on the domain (nCr, ∞).
 	m := idCount - nCr
 	sum, err = sumExpPowers(pEpsilon, -m, m)
@@ -381,7 +407,7 @@ func keepPartitionProbability(idCount, l0Sensitivity int64, epsilon, delta float
 		return 0, err
 	}
 	return math.Min(
-		1+math.Exp(-float64(m)*pEpsilon)*(selectPartitionPrNCr-1)+sum*pDelta,
+		math.Max(1+math.Exp(-float64(m)*pEpsilon)*(selectPartitionPrNCr-1)+sum*pDelta, 0),
 		1), nil
 }
 

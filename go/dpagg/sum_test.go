@@ -1444,6 +1444,59 @@ func TestBSInt64ThresholdedResultWithMaxContributions(t *testing.T) {
 	}
 }
 
+type fixedFloatNoise struct {
+	noNoise
+	addResult float64
+	threshold float64
+}
+
+func (f fixedFloatNoise) AddNoiseFloat64(x float64, _ int64, _, _, _ float64) (float64, error) {
+	if math.IsNaN(f.addResult) || math.IsInf(f.addResult, 0) {
+		return f.addResult, nil
+	}
+	return x, nil
+}
+
+func (f fixedFloatNoise) Threshold(_ int64, _, _, _, _ float64) (float64, error) {
+	return f.threshold, nil
+}
+
+func TestBoundedSumFloat64ThresholdedResultNonFinite(t *testing.T) {
+	for _, tc := range []struct {
+		desc      string
+		addResult float64
+		threshold float64
+		wantNil   bool
+	}{
+		{desc: "positive infinity threshold suppresses finite result", threshold: math.Inf(1), wantNil: true},
+		{desc: "positive infinity threshold suppresses positive infinity result", addResult: math.Inf(1), threshold: math.Inf(1), wantNil: true},
+		{desc: "NaN threshold suppresses result", threshold: math.NaN(), wantNil: true},
+		{desc: "NaN result is suppressed", addResult: math.NaN(), threshold: 1, wantNil: true},
+		{desc: "negative infinity threshold retains result", threshold: math.Inf(-1), wantNil: false},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			bsf, err := NewBoundedSumFloat64(&BoundedSumFloat64Options{
+				Epsilon:                  ln3,
+				MaxPartitionsContributed: 1,
+				Lower:                    0,
+				Upper:                    10,
+				Noise:                    fixedFloatNoise{addResult: tc.addResult, threshold: tc.threshold},
+			})
+			if err != nil {
+				t.Fatalf("NewBoundedSumFloat64 failed: %v", err)
+			}
+			bsf.Add(10)
+			got, err := bsf.ThresholdedResult(0.1)
+			if err != nil {
+				t.Fatalf("BoundedSumFloat64.ThresholdedResult failed: %v", err)
+			}
+			if (got == nil) != tc.wantNil {
+				t.Errorf("BoundedSumFloat64.ThresholdedResult(result=%v, threshold=%v) = %v, wantNil = %t", tc.addResult, tc.threshold, got, tc.wantNil)
+			}
+		})
+	}
+}
+
 func TestThresholdedResultFloat64(t *testing.T) {
 	// ThresholdedResult outputs the result when it is more than the threshold (5.5 using noNoise)
 	bs1 := getNoiselessBSF(t)

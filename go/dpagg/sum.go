@@ -642,7 +642,7 @@ func (bs *BoundedSumFloat64) ThresholdedResult(thresholdDelta float64) (*float64
 	if err != nil {
 		return nil, err
 	}
-	if result < threshold {
+	if math.IsInf(threshold, 1) || !(result >= threshold) {
 		return nil, nil
 	}
 	return &result, nil
