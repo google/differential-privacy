@@ -16,6 +16,7 @@
 
 #include "algorithms/distributions.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -543,7 +544,7 @@ TEST(GeometricDistribution, ImpossibleDoubles) {
 
 TEST(GeometricDistributionTest, ScaledSampleStats) {
   // Effective lambda = (2 * -log(0.5)) / 2 = -log(0.5), so p = 0.5.
-  constexpr double kScale = 2.0;
+  static constexpr double kScale = 2.0;
   std::unique_ptr<GeometricDistribution> dist =
       GeometricDistribution::Builder()
           .SetLambda(-kScale * std::log(0.5))
@@ -562,7 +563,7 @@ TEST(GeometricDistributionTest, ConcurrentSampleIsThreadSafe) {
       GeometricDistribution::Builder().SetLambda(1e-6).Build().value();
 
   constexpr int kNumThreads = 8;
-  constexpr int kSamplesPerThread = 1000;
+  static constexpr int kSamplesPerThread = 1000;
   std::atomic<int> ready{0};
   std::atomic<bool> start{false};
   std::vector<int> all_non_negative(kNumThreads, 1);
@@ -598,7 +599,7 @@ TEST(GeometricDistributionTest,
       GeometricDistribution::Builder().SetLambda(1e-6).Build().value();
 
   constexpr int kNumThreads = 8;
-  constexpr int kSamplesPerThread = 1000;
+  static constexpr int kSamplesPerThread = 1000;
   std::atomic<int> ready{0};
   std::atomic<bool> start{false};
   std::vector<int> all_non_negative(kNumThreads, 1);
@@ -637,7 +638,7 @@ TEST(LaplaceDistributionTest, ConcurrentSampleIsThreadSafe) {
                                                   .value();
 
   constexpr int kNumThreads = 8;
-  constexpr int kSamplesPerThread = 1000;
+  static constexpr int kSamplesPerThread = 1000;
   std::atomic<int> ready{0};
   std::atomic<bool> start{false};
   std::vector<int> all_finite(kNumThreads, 1);
