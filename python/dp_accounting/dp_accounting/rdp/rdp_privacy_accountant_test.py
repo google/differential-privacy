@@ -492,6 +492,41 @@ class RdpPrivacyAccountantTest(
     self.assertEqual(accountant.get_epsilon(1e-6), np.inf)
     self.assertEqual(accountant.get_delta(1.0), 1.0)
 
+  @parameterized.named_parameters(
+      ('above_expm1_overflow', 710.0),
+      ('above_square_overflow_float', 1e200),
+      ('above_square_overflow_float64', np.float64(1e200)),
+  )
+  def test_compute_rdp_exponential_mechanism_large_finite_epsilon(self, eps):
+    accountant = rdp_privacy_accountant.RdpAccountant(orders=[1.0, 2.0, 1000.0])
+    accountant.compose(dp_event.GaussianDpEvent(1.0))
+    reference_rdp = accountant._rdp.copy()
+    accountant.compose(dp_event.ExponentialMechanismDpEvent(eps), count=2)
+    np.testing.assert_array_equal(accountant._rdp, reference_rdp + 2 * eps)
+    self.assertGreaterEqual(accountant.get_epsilon(1e-6), 2 * eps)
+
+  @parameterized.named_parameters(
+      ('exponential_mechanism', dp_event.ExponentialMechanismDpEvent(np.inf)),
+      ('epsilon_delta', dp_event.EpsilonDeltaDpEvent(np.inf, 0.0)),
+      ('epsilon_delta_one', dp_event.EpsilonDeltaDpEvent(0.0, 1.0)),
+      ('non_private', dp_event.NonPrivateDpEvent()),
+      (
+          'parallel_infinite',
+          dp_event.ParallelComposedDpEvent(
+              [dp_event.EpsilonDeltaDpEvent(np.inf, 0.0)]
+          ),
+      ),
+  )
+  def test_nested_zero_count_self_composed_is_noop(self, inner_event):
+    accountant = rdp_privacy_accountant.RdpAccountant()
+    accountant.compose(dp_event.GaussianDpEvent(1.0))
+    reference_rdp = accountant._rdp.copy()
+    zero_count = dp_event.SelfComposedDpEvent(inner_event, 0)
+    accountant.compose(dp_event.ComposedDpEvent([zero_count]))
+    accountant.compose(dp_event.ParallelComposedDpEvent([zero_count]))
+    np.testing.assert_array_equal(accountant._rdp, reference_rdp)
+    self.assertEqual(accountant._extra_delta, 0.0)
+
   def test_permute_and_flip_matches_laplace(self):
     eps = 1.0
     alphas = [1.0, 2.0, 10.0, 100.0]

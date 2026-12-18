@@ -1021,6 +1021,10 @@ class RdpAccountant(privacy_accountant.PrivacyAccountant):
       self, event: dp_event.DpEvent, count: int, do_compose: bool
   ) -> CompositionErrorDetails | None:
     """Traverses `event` and performs composition if `do_compose` is True."""
+    if count == 0:
+      # Still traverse to validate support, but avoid mutating state (e.g.,
+      # adding inf or computing 0 * inf = nan for nested zero-count events).
+      do_compose = False
     orders = self._orders
     match event:
       case dp_event.NoOpDpEvent():
@@ -1098,8 +1102,13 @@ class RdpAccountant(privacy_accountant.PrivacyAccountant):
       case dp_event.ExponentialMechanismDpEvent(epsilon=eps):
         if do_compose:
           _check_nonnegative('epsilon', eps)
+          eps = float(eps)
           if np.isinf(eps):
             self._rdp += np.inf
+          elif eps > 700:
+            # np.expm1 overflows float64 above ~709.78 (and eps**2 overflows
+            # above ~1.3e154); epsilon-DP bounds RDP at all orders by eps.
+            self._rdp += count * eps
           elif eps > 0:
             # zCDP bound from Section 3 of https://arxiv.org/pdf/2004.07223,
             # plus epsilon-DP implies all orders are at most epsilon.
