@@ -65,6 +65,7 @@ class BoundedAlgorithm : public Algorithm<T> {
   }
   void ResetState() override {}
   Summary Serialize() const override { return Summary(); }
+  absl::StatusOr<Summary> TrySerialize() const override { return Summary(); }
   absl::Status Merge(const Summary& summary) override {
     return absl::OkStatus();
   }

@@ -23,7 +23,9 @@
 #include "base/testing/status_matchers.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "proto/summary.pb.h"
 
 namespace differential_privacy {
 namespace {
@@ -56,6 +58,7 @@ class TestAlgorithm : public Algorithm<T> {
   TestAlgorithm(double epsilon) : Algorithm<T>(epsilon) {}
   void AddEntry(const T& t) override {}
   Summary Serialize() const override { return Summary(); }
+  absl::StatusOr<Summary> TrySerialize() const override { return Summary(); }
   absl::Status Merge(const Summary& summary) override {
     return absl::OkStatus();
   }
@@ -92,6 +95,23 @@ TEST(AlgorithmTest, Reset) {
   ASSERT_OK(alg.PartialResult());
   alg.Reset();
   EXPECT_OK(alg.PartialResult());
+}
+
+class FailingSerializeAlgorithm : public TestAlgorithm<double> {
+ public:
+  Summary Serialize() const override { return this->SerializeOrLogError(); }
+  absl::StatusOr<Summary> TrySerialize() const override {
+    return absl::InternalError("simulated serialization error");
+  }
+};
+
+TEST(AlgorithmTest, TrySerializeErrorPropagatesAndSerializeReturnsSentinel) {
+  FailingSerializeAlgorithm alg;
+  EXPECT_THAT(alg.TrySerialize(),
+              StatusIs(absl::StatusCode::kInternal, HasSubstr("simulated")));
+  Summary summary = alg.Serialize();
+  EXPECT_TRUE(summary.has_data());
+  EXPECT_FALSE(summary.SerializeAsString().empty());
 }
 
 TEST(AlgorithmTest, InvalidEpsilon) {

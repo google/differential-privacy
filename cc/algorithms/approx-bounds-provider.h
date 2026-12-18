@@ -264,6 +264,10 @@ class ApproxBoundsProvider final : public BoundsProvider<T> {
 
   // Serialize the positive and negative bin counts.
   BoundsSummary Serialize() const override {
+    return this->SerializeOrLogError();
+  }
+
+  absl::StatusOr<BoundsSummary> TrySerialize() const override {
     BoundsSummary bounds_summary;
     *bounds_summary.mutable_approx_bounds_summary()->mutable_pos_bin_count() = {
         pos_bins_.begin(), pos_bins_.end()};
