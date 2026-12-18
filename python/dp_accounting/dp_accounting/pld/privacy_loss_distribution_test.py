@@ -1348,12 +1348,58 @@ class GaussianPrivacyLossDistributionTest(parameterized.TestCase):
         sensitivity=mu,
         value_discretization_interval=1e-2,
     )
-    # For any FPR, we should get the correct mu, so we just check one value.
+    dense_deltas = np.logspace(np.log10(1e-13), 0.0, num=10000)
     self.assertAlmostEqual(
-        pld.get_gdp_parameter_estimate(false_positive_rates=np.array([0.01])),
+        pld.get_gdp_parameter_estimate(deltas=dense_deltas),
         mu,
         places=3,
     )
+
+  def test_gdp_identity_is_zero(self):
+    pld = privacy_loss_distribution.identity()
+    self.assertEqual(pld.get_gdp_parameter_estimate(), 0.0)
+
+  def test_gdp_large_epsilon_returns_inf(self):
+    pld = privacy_loss_distribution.from_privacy_parameters(
+        common.DifferentialPrivacyParameters(epsilon=400.0, delta=0.0)
+    ).self_compose(2)
+    self.assertEqual(pld.get_gdp_parameter_estimate(), math.inf)
+
+  def test_gdp_left_endpoint_check(self):
+    pld = privacy_loss_distribution.from_privacy_parameters(
+        common.DifferentialPrivacyParameters(epsilon=1.0, delta=1e-12)
+    )
+    # Default grid includes approximation_parameter, so a finite bound exists.
+    self.assertTrue(
+        math.isfinite(
+            pld.get_gdp_parameter_estimate(approximation_parameter=1e-12)
+        )
+    )
+    # Return inf when all deltas <= approximation_parameter give infinite eps.
+    self.assertEqual(
+        pld.get_gdp_parameter_estimate(
+            approximation_parameter=1e-12,
+            deltas=np.array([1e-13, 1e-6, 1.0]),
+        ),
+        math.inf,
+    )
+
+  @parameterized.named_parameters(
+      ('negative_approx', -0.1, None, 'in range'),
+      ('zero_approx', 0.0, None, 'in range'),
+      ('zero_approx_with_deltas', 0.0, np.array([0.0, 0.5]), 'in range'),
+      ('approx_gt_one', 1.1, None, 'in range'),
+      ('nan_approx', float('nan'), None, 'in range'),
+      ('empty_deltas', 1e-12, np.array([]), 'non-empty'),
+      ('min_delta_too_large', 1e-12, np.array([1e-6, 1.0]), 'min\\(deltas\\)'),
+      ('nan_delta', 1e-12, np.array([float('nan')]), 'min\\(deltas\\)'),
+  )
+  def test_gdp_invalid_args(self, approx_param, deltas, error_regex):
+    pld = privacy_loss_distribution.identity()
+    with self.assertRaisesRegex(ValueError, error_regex):
+      pld.get_gdp_parameter_estimate(
+          approximation_parameter=approx_param, deltas=deltas
+      )
 
   @parameterized.parameters(
       (1e-3, 0.01830),
@@ -2960,7 +3006,7 @@ class RandomizedResponsePrivacyLossDistributionTest(parameterized.TestCase):
   def test_randomized_response_mu(self, noise_parameter, expected_mu):
     pld = privacy_loss_distribution.from_randomized_response(noise_parameter, 2)
     self.assertBetween(
-        pld.get_gdp_parameter_estimate() / expected_mu, 0.99, 1.01
+        pld.get_gdp_parameter_estimate() / expected_mu, 1.0, 1.01
     )
 
 

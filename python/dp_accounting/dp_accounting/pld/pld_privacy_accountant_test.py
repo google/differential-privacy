@@ -17,7 +17,6 @@ import math
 
 from absl.testing import absltest
 from absl.testing import parameterized
-import numpy as np
 
 from dp_accounting import dp_event
 from dp_accounting import privacy_accountant
@@ -296,13 +295,8 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
     self.assertAlmostEqual(
         accountant.get_true_positive_rates(0.1), 0.8286, delta=1e-3
     )
-    false_positive_rates = np.logspace(
-        np.log10(0.005), np.log10(0.5), num=20_000
-    )
     self.assertAlmostEqual(
-        accountant.get_gdp_parameter_estimate(
-            false_positive_rates=false_positive_rates
-        ),
+        accountant.get_gdp_parameter_estimate(),
         2.358,
         delta=1e-3,
     )

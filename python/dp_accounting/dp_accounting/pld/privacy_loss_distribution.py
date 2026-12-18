@@ -503,65 +503,121 @@ class PrivacyLossDistribution:
 
   def get_gdp_parameter_estimate(
       self,
-      false_positive_rates: np.ndarray | None = None,
+      approximation_parameter: float = 1e-12,
       deltas: np.ndarray | None = None,
   ) -> float:
-    """Computes an estimate of the mu-GDP parameter implied by the PLD.
+    """Computes an upper-bounding estimate of the approximate mu-GDP parameter.
 
-    Specifically, we upper bound the true positive rate (TPR) at a given range
-    of false positive rates (FPRs), and then find the minimum mu-GDP value that
-    upper bounds all of the TPR upper bounds. This is pessimistic in that we are
-    using upper bounds on the TPRs, but optimistic in that we are using a finite
-    grid of TPRs, which is not guaranteed to contain the point at which the true
-    mu-GDP parameter is tight. See Section 3.2 of the supplementary material for
-    details.
-
-    If the privacy loss is infinite with probability greater than
-    min(false_positive_rates), then this function will return infinity.
-    This is so that (i) when a PLD has large infinity mass, we correctly report
-    infinite mu-GDP, but simultaneously (ii) the small infinity masses
-    introduced by truncating a PLD to finite support do not result in infinite
-    mu-GDP. We recommend reporting the minimum FPR used when reporting mu-GDP
-    values computed using this function.
+    Specifically, we upper bound the true positive rate (TPR) as a piecewise
+    linear function of the false positive rate (FPR) given by
+    `min_i (exp(epsilon_i) * x + delta_i)`, find the corners `(x, y)` of this
+    function, and then find the minimum mu such that `Phi(mu + Phi^{-1}(x)) +
+    approximation_parameter >= y` at all corners (the GDP parameter can only
+    be tight at a corner).
 
     Args:
-      false_positive_rates: The list of FPRs to use for the computation. If
-        None, the default FPRs `np.logspace(np.log10(1e-12), np.log10(0.5),
-        num=500)` will be used. A denser and wider range of FPRs will reduce
-        optimism of the estimate, at the cost of increased run-time.
-      deltas: The list of deltas to use for the computation. If None, the
-        default deltas `np.logspace(np.log10(1e-13), np.log10(1), num=3000)` and
-        0 will be used. A denser and wider range of deltas will reduce pessimism
-        of the estimate, at the cost of increased run-time.
+      approximation_parameter: Parameter d such that the TPR-FPR curve of the
+        mechanism is upper bounded by the mu-GDP TPR-FPR curve plus d. Must be
+        in `(0, 1]`.
+      deltas: The list of deltas to use for the computation. If provided, must
+        be non-empty and satisfy `min(deltas) <= approximation_parameter`. If
+        None, the default deltas `np.logspace(np.log10(0.1 *
+        approximation_parameter), 0.0, num=3000)` together with
+        `approximation_parameter` will be used. A denser and wider range of
+        deltas will reduce pessimism of the estimate, at the cost of increased
+        run-time.
 
     Returns:
-      The estimated mu-GDP parameter. Note that this is not guaranteed to be an
-      upper or lower bound on the true mu-GDP parameter (but can be made
-      arbitrarily close to the true mu-GDP parameter by increasing the precision
-      of the PLD, deltas, and FPRs).
+      The estimated mu-GDP parameter.
+
+    Raises:
+      ValueError: If `approximation_parameter` is outside `(0, 1]`, or if
+        `deltas` is empty or has `min(deltas) > approximation_parameter`.
     """
-    if false_positive_rates is None:
-      false_positive_rates = np.logspace(
-          np.log10(1e-12), np.log10(0.5), num=500
+    if not 0 < approximation_parameter <= 1:
+      raise ValueError(
+          'approximation_parameter must be in range (0, 1]. '
+          f'Found {approximation_parameter}.'
       )
+    if deltas is None:
+      deltas = np.concatenate((
+          np.logspace(np.log10(0.1 * approximation_parameter), 0.0, num=3000),
+          [approximation_parameter],
+      ))
     else:
-      # Since the current implementation of `get_true_positive_rates` is
-      # symmetric with respect to the line y=1-x, we only need to consider FPR
-      # values up to 1/2.
-      false_positive_rates = false_positive_rates[false_positive_rates <= 0.5]
+      deltas = np.asarray(deltas, dtype=float)
+      if deltas.size == 0 or not np.min(deltas) <= approximation_parameter:
+        raise ValueError(
+            'deltas must be non-empty and satisfy min(deltas) <='
+            f' approximation_parameter ({approximation_parameter}).'
+        )
 
-    if self._pmf_remove._infinity_mass > false_positive_rates.min():  # pylint:disable=protected-access
+    if self.get_delta_for_epsilon(math.inf) > approximation_parameter:
       return np.inf
-    if not self._symmetric:
-      if self._pmf_add._infinity_mass > false_positive_rates.min():  # pylint:disable=protected-access
-        return np.inf
 
-    true_positive_rates = self.get_true_positive_rates(
-        false_positive_rates, deltas
-    )
+    deltas = np.sort(deltas)
+    lines: list[tuple[float, float]] = []
+    corners: list[tuple[float, float]] = []
+
+    def add_line(a: float, delta: float) -> None:
+      """Helper function to find the corners of the minimum of set of lines.
+
+      This helper adds a line, then removes lines that aren't the minimizer at
+      any point. The lines are added in decreasing order of slope, and the
+      function maintains the invariant that `lines` is sorted by decreasing
+      slope and each line in `lines' is the minimizer of the set of lines at
+      some point.
+
+      Args:
+        a: The slope of the line to add.
+        delta: The y-intercept of the line to add.
+      """
+      if not lines:
+        lines.append((a, delta))
+      elif a < lines[-1][0]:  # Skip lines with non-decreasing slope due to
+        # stability or same epsilon at different deltas.
+        while True:
+          a_prev, delta_prev = lines[-1]
+          # Find the intersection of the current line and the previous line.
+          x = (delta - delta_prev) / (a_prev - a)
+          # If the intersection is to the left of the previous corner, then
+          # lines[-1] is always above one of lines[-2] and y = a * x + delta
+          # and can be removed.
+          if corners and x <= corners[-1][0]:
+            lines.pop()
+            corners.pop()
+          # The set of obsoleted lines is always a suffix of lines. Once we find
+          # a line that is not obsoleted, we can append the new line and break.
+          else:
+            y = a * x + delta
+            lines.append((a, delta))
+            corners.append((x, y))
+            break
+
+    for delta in deltas:
+      epsilon = self.get_epsilon_for_delta(delta)
+      # math.exp overflows for epsilon > ~709.78; treat such slopes as infinite.
+      if math.isinf(epsilon) or epsilon > 709:
+        continue
+      add_line(math.exp(epsilon), delta)
+      if epsilon == 0:
+        break
+
+    if not lines or lines[0][1] > approximation_parameter:
+      return np.inf
+
+    # Add y = 1 - x since the TPR-FPR curve is symmetric about y = 1 - x.
+    add_line(-1.0, 1.0)
+
+    xs = np.array([x for x, _ in corners])
+    ys = np.array([y for _, y in corners])
+    valid = ys > xs + approximation_parameter
+    if not np.any(valid):
+      return 0.0
+    xs = xs[valid]
+    ys = ys[valid]
     return np.max(
-        stats.norm.ppf(true_positive_rates)
-        - stats.norm.ppf(false_positive_rates)
+        stats.norm.ppf(ys - approximation_parameter) - stats.norm.ppf(xs)
     )
 
 

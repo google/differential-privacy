@@ -425,43 +425,32 @@ class PLDAccountant(privacy_accountant.PrivacyAccountant):
 
   def get_gdp_parameter_estimate(
       self,
-      false_positive_rates: np.ndarray | None = None,
+      approximation_parameter: float = 1e-12,
       deltas: np.ndarray | None = None,
   ) -> float:
-    """Computes an estimate of the mu-GDP parameter implied by the PLD.
+    """Computes an upper-bounding estimate of the approximate mu-GDP parameter.
 
-    Specifically, we upper bound the true positive rate (TPR) at a given range
-    of false positive rates (FPRs), and then find the minimum mu-GDP value that
-    upper bounds all of the TPR upper bounds. This is pessimistic in that we are
-    using upper bounds on the TPRs, but optimistic in that we are using a finite
-    grid of TPRs, which is not guaranteed to contain the point at which the true
-    mu-GDP parameter is tight. See Section 3.2 of the supplementary material for
-    details.
-
-    If the privacy loss is infinite with probability greater than
-    min(false_positive_rates), then this function will return infinity.
-    This is so that (i) when a PLD has large infinity mass, we correctly report
-    infinite mu-GDP, but simultaneously (ii) the small infinity masses
-    introduced by truncating a PLD to finite support do not result in infinite
-    mu-GDP. We recommend reporting the minimum FPR used when reporting mu-GDP
-    values computed using this function.
+    Specifically, we upper bound the true positive rate (TPR) as a piecewise
+    linear function of the false positive rate (FPR) given by
+    `min_i (exp(epsilon_i) * x + delta_i)`, find the corners `(x, y)` of this
+    function, and then find the minimum mu such that `Phi(mu + Phi^{-1}(x)) +
+    approximation_parameter >= y` at all corners.
 
     Args:
-      false_positive_rates: The list of FPRs to use for the computation. If
-        None, the default FPRs `np.logspace(np.log10(1e-12), np.log10(0.5),
-        num=500)` will be used. A denser and wider range of FPRs will reduce
-        optimism of the estimate, at the cost of increased run-time.
-      deltas: The list of deltas to use for the computation. If None, the
-        default deltas `np.logspace(np.log10(1e-13), np.log10(1), num=3000)` and
-        0 will be used. A denser and wider range of deltas will reduce pessimism
-        of the estimate, at the cost of increased run-time.
+      approximation_parameter: Parameter d such that the TPR-FPR curve of the
+        mechanism is upper bounded by the mu-GDP TPR-FPR curve plus d. Must be
+        in `(0, 1]`.
+      deltas: The list of deltas to use for the computation. If provided, must
+        be non-empty and satisfy `min(deltas) <= approximation_parameter`. If
+        None, the default deltas `np.logspace(np.log10(0.1 *
+        approximation_parameter), 0.0, num=3000)` together with
+        `approximation_parameter` will be used. A denser and wider range of
+        deltas will reduce pessimism of the estimate, at the cost of increased
+        run-time.
 
     Returns:
-      The estimated mu-GDP parameter. Note that this is not guaranteed to be an
-      upper or lower bound on the true mu-GDP parameter (but can be made
-      arbitrarily close to the true mu-GDP parameter by increasing the precision
-      of the PLD, deltas, and FPRs).
+      The estimated mu-GDP parameter.
     """
     if self._contains_non_dp_event:
       return math.inf
-    return self._pld.get_gdp_parameter_estimate(false_positive_rates, deltas)
+    return self._pld.get_gdp_parameter_estimate(approximation_parameter, deltas)
