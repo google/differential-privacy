@@ -16,6 +16,11 @@
 
 #include "algorithms/rand.h"
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
+
+#include <atomic>
 #include <cfloat>
 #include <cstddef>
 #include <cstdint>
@@ -42,18 +47,37 @@ const constexpr uint64_t kMantissaMask = (uint64_t{1} << kMantDigits) - 1ULL;
 
 constexpr size_t kThreadLocalBufferSize = 16384;
 
+// Number of forks between the original process and this one. A forked child gets
+// a copy of the parent's buffer, so it must not use the bytes left in it:
+// otherwise both processes would add the same noise.
+std::atomic<uint64_t> fork_count{0};
+
+void RegisterForkHandler() {
+#if defined(__unix__) || defined(__APPLE__)
+  static const int zero_on_success = pthread_atfork(
+      /*prepare=*/nullptr, /*parent=*/nullptr, /*child=*/[] {
+        fork_count.fetch_add(1, std::memory_order_relaxed);
+      });
+  CHECK(zero_on_success == 0)
+      << "pthread_atfork is expected to return 0 on success, but returned "
+      << zero_on_success;
+#endif
+}
+
 class RandomByteBuffer {
  public:
   explicit RandomByteBuffer(size_t buffer_size)
       : current_index_(buffer_size), buffer_(buffer_size) {
     CHECK_GE(buffer_size, sizeof(SecureURBG::result_type));
+    RegisterForkHandler();
   }
 
   RandomByteBuffer(const RandomByteBuffer&) = delete;
   RandomByteBuffer& operator=(const RandomByteBuffer&) = delete;
 
   SecureURBG::result_type Next() {
-    if (current_index_ + sizeof(SecureURBG::result_type) > buffer_.size()) {
+    if (current_index_ + sizeof(SecureURBG::result_type) > buffer_.size() ||
+        fork_count_ != fork_count.load(std::memory_order_relaxed)) {
       RefreshBuffer();
     }
     size_t old_index = current_index_;
@@ -72,10 +96,13 @@ class RandomByteBuffer {
            "return 1 on success, but returned "
         << one_on_success;
     current_index_ = 0;
+    fork_count_ = fork_count.load(std::memory_order_relaxed);
   }
 
   // The current index in the cache.
   size_t current_index_;
+  // The value of fork_count when the buffer was last refreshed.
+  uint64_t fork_count_ = 0;
   std::vector<uint8_t> buffer_;
 };
 }  // namespace
