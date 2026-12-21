@@ -3119,6 +3119,123 @@ class PoissonSampledPrivacyLossDistributionTest(parameterized.TestCase):
       )
 
 
+class ParallelComposedPrivacyLossDistributionTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      (
+          'gaussian',
+          privacy_loss_distribution.from_gaussian_mechanism(
+              standard_deviation=1.0, value_discretization_interval=1e-2
+          ),
+      ),
+      (
+          'subsampled_gaussian',
+          privacy_loss_distribution.from_gaussian_mechanism(
+              standard_deviation=1.0,
+              sampling_prob=0.1,
+              value_discretization_interval=1e-2,
+          ),
+      ),
+      (
+          'laplace',
+          privacy_loss_distribution.from_laplace_mechanism(
+              parameter=1.0, value_discretization_interval=1e-2
+          ),
+      ),
+      (
+          'epsilon_delta',
+          privacy_loss_distribution.from_privacy_parameters(
+              common.DifferentialPrivacyParameters(epsilon=1.0, delta=1e-3),
+              value_discretization_interval=1e-2,
+          ),
+      ),
+      ('identity', privacy_loss_distribution.identity(1e-2)),
+  )
+  def test_parallel_compose_single_pld(self, pld):
+    parallel_pld = privacy_loss_distribution.parallel_compose([pld], 1e-2)
+    self.assertEqual(parallel_pld._symmetric, pld._symmetric)
+    for epsilon in [-1.0, 0.0, 0.1, 1.0, 10.0]:
+      self.assertAlmostEqual(
+          parallel_pld._pmf_remove.get_delta_for_epsilon(epsilon),
+          pld._pmf_remove.get_delta_for_epsilon(epsilon),
+      )
+      self.assertAlmostEqual(
+          parallel_pld._pmf_add.get_delta_for_epsilon(epsilon),
+          pld._pmf_add.get_delta_for_epsilon(epsilon),
+      )
+
+  def test_parallel_compose_dominates_each_pld(self):
+    plds = [
+        privacy_loss_distribution.from_gaussian_mechanism(
+            standard_deviation=1.0, value_discretization_interval=1e-2
+        ),
+        privacy_loss_distribution.from_gaussian_mechanism(
+            standard_deviation=0.5,
+            sampling_prob=0.2,
+            value_discretization_interval=1e-2,
+        ),
+        privacy_loss_distribution.from_privacy_parameters(
+            common.DifferentialPrivacyParameters(epsilon=0.5, delta=1e-6),
+            value_discretization_interval=1e-2,
+        ),
+    ]
+    parallel_pld = privacy_loss_distribution.parallel_compose(plds, 1e-2)
+    for pld in plds:
+      for epsilon in np.linspace(0, 10, 101):
+        self.assertLessEqual(
+            pld._pmf_remove.get_delta_for_epsilon(epsilon),
+            parallel_pld._pmf_remove.get_delta_for_epsilon(epsilon) + 1e-12,
+        )
+        self.assertLessEqual(
+            pld._pmf_add.get_delta_for_epsilon(epsilon),
+            parallel_pld._pmf_add.get_delta_for_epsilon(epsilon) + 1e-12,
+        )
+    for epsilon in [0.0, 0.5, 1.0, 2.0]:
+      self.assertAlmostEqual(
+          parallel_pld.get_delta_for_epsilon(epsilon),
+          max(pld.get_delta_for_epsilon(epsilon) for pld in plds),
+      )
+
+  @parameterized.named_parameters(
+      (
+          'all_symmetric',
+          privacy_loss_distribution.from_laplace_mechanism(
+              parameter=1.0, value_discretization_interval=1e-2
+          ),
+          True,
+      ),
+      (
+          'one_asymmetric',
+          privacy_loss_distribution.from_gaussian_mechanism(
+              standard_deviation=1.0,
+              sampling_prob=0.1,
+              value_discretization_interval=1e-2,
+          ),
+          False,
+      ),
+  )
+  def test_parallel_compose_symmetric(self, other_pld, expected_symmetric):
+    pld = privacy_loss_distribution.from_gaussian_mechanism(
+        standard_deviation=1.0, value_discretization_interval=1e-2
+    )
+    parallel_pld = privacy_loss_distribution.parallel_compose(
+        [pld, other_pld], 1e-2
+    )
+    self.assertEqual(parallel_pld._symmetric, expected_symmetric)
+
+  def test_parallel_compose_infinity_mass(self):
+    plds = [
+        privacy_loss_distribution.from_privacy_parameters(
+            common.DifferentialPrivacyParameters(epsilon=1.0, delta=delta),
+            value_discretization_interval=1e-2,
+        )
+        for delta in [1e-3, 1e-5]
+    ]
+    parallel_pld = privacy_loss_distribution.parallel_compose(plds, 1e-2)
+    self.assertAlmostEqual(parallel_pld._pmf_remove._infinity_mass, 1e-3)
+    self.assertAlmostEqual(parallel_pld.get_delta_for_epsilon(100.0), 1e-3)
+
+
 class IdentityPrivacyLossDistributionTest(parameterized.TestCase):
 
   @parameterized.parameters((True,), (False,))

@@ -645,6 +645,64 @@ def identity(
   )
 
 
+def parallel_compose(
+    plds: Sequence[PrivacyLossDistribution],
+    value_discretization_interval: float,
+) -> PrivacyLossDistribution:
+  """Computes a PLD dominating each of the given PLDs.
+
+  This is used for parallel composition, where each record participates in at
+  most one of the mechanisms, so the privacy loss of the composition is that of
+  the mechanism whose part contains the differing record. Rather than keeping
+  track of each mechanism, we return a single pessimistic PLD whose
+  epsilon-hockey stick divergence is at least that of each of `plds` for every
+  epsilon, separately for the REMOVE and ADD adjacencies.
+
+  For each adjacency, the hockey stick divergence H_a (where H_{e^epsilon} is
+  equal to pmf.get_delta_for_epsilon(epsilon)) of each PLD is a convex,
+  non-increasing function of a, and so is their pointwise maximum. The
+  pessimistic Connect-the-Dots PMF for the maximum (capped at 1) on the union of
+  the supports of all of the PMFs interpolates it linearly in a, and hence is at
+  least the maximum for every epsilon, with equality on the union.
+
+  Args:
+    plds: The pessimistic privacy loss distributions of the mechanisms composed
+      in parallel.
+    value_discretization_interval: The discretization interval of the returned
+      PLD.
+
+  Returns:
+    A pessimistic PrivacyLossDistribution dominating each of `plds`.
+  """
+
+  # pylint:disable=protected-access
+  def max_delta_pmf(pmfs: Sequence[pld_pmf.PLDPmf]) -> pld_pmf.PLDPmf:
+    rounded_epsilons = np.unique(np.concatenate([
+        list(pmf._loss_probs)
+        if isinstance(pmf, pld_pmf.SparsePLDPmf)
+        else np.arange(pmf._lower_loss, pmf._lower_loss + pmf.size)
+        for pmf in pmfs
+    ]))
+    epsilons = rounded_epsilons * value_discretization_interval
+    # Pessimistic PMFs can have total mass slightly above 1, which makes their
+    # delta slightly above 1 for small epsilons.
+    deltas = np.minimum(
+        np.max([pmf.get_delta_for_epsilon(epsilons) for pmf in pmfs], axis=0),
+        1.0,
+    )
+    return pld_pmf.create_pmf_pessimistic_connect_dots(
+        value_discretization_interval, rounded_epsilons, deltas
+    )
+
+  pmf_remove = max_delta_pmf([pld._pmf_remove for pld in plds])
+  if all(pld._symmetric for pld in plds):
+    return PrivacyLossDistribution(pmf_remove)
+  return PrivacyLossDistribution(
+      pmf_remove, max_delta_pmf([pld._pmf_add for pld in plds])
+  )
+  # pylint:enable=protected-access
+
+
 def from_two_probability_mass_functions(
     log_probability_mass_function_lower: Mapping[Any, float],
     log_probability_mass_function_upper: Mapping[Any, float],
