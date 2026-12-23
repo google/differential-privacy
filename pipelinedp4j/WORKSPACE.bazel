@@ -90,7 +90,7 @@ GOOGLE_TRUTH_TAG = "1.4.5"
 
 maven_install(
     artifacts = [
-        "com.google.privacy.differentialprivacy:differentialprivacy:4.0.0",
+        "com.google.privacy.differentialprivacy:differentialprivacy:4.2.0",
         "com.google.protobuf:protobuf-kotlin:4.37.0",
         "com.google.errorprone:error_prone_annotations:2.53.0",
         "org.apache.beam:beam-sdks-java-core:%s" % BEAM_TAG,

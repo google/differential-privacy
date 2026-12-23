@@ -35,7 +35,7 @@
     <properties>
         <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
         <maven-assembly-plugin.version>3.8.0</maven-assembly-plugin.version>
-        <pipelinedp4j.version>4.0.0</pipelinedp4j.version>
+        <pipelinedp4j.version>4.2.0</pipelinedp4j.version>
         <kotlin-stdlib.version>2.1.20</kotlin-stdlib.version>
         <beam.version>2.78.0</beam.version>
         <scala.version>2.13</scala.version>
