@@ -64,6 +64,34 @@ class PLDAccountant(privacy_accountant.PrivacyAccountant):
         if result is not None:
           return result
       return None
+    elif isinstance(event, dp_event.ParallelComposedDpEvent):
+      plds = []
+      for e in event.events:
+        sub_accountant = PLDAccountant(
+            neighboring_relation=self.neighboring_relation,
+            value_discretization_interval=self._value_discretization_interval,
+        )
+        # Each record may fall in a different part in each of the `count`
+        # repetitions, so the dominating PLD of a single application is
+        # self-composed `count` times.
+        # pylint: disable=protected-access
+        composition_error = sub_accountant._maybe_compose(
+            e, count=1, do_compose=do_compose
+        )
+        if composition_error is not None:
+          return composition_error
+        if do_compose:
+          if sub_accountant._contains_non_dp_event:
+            self._contains_non_dp_event = True
+            return None
+          plds.append(sub_accountant._pld)
+        # pylint: enable=protected-access
+      if plds:
+        parallel_pld = PLD.parallel_compose(
+            plds, self._value_discretization_interval
+        ).self_compose(count)
+        self._pld = self._pld.compose(parallel_pld)
+      return None
     elif isinstance(event, dp_event.EpsilonDeltaDpEvent):
       if do_compose:
         self._pld = self._pld.compose(

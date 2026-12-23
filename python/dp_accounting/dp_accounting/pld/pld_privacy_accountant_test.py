@@ -87,6 +87,13 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
           'neighboring_relation must be `ADD_OR_REMOVE_ONE`',
       ),
       (
+          dp_event.ParallelComposedDpEvent(
+              [dp_event.GaussianDpEvent(1.0), dp_event.LaplaceDpEvent(1.0)]
+          ),
+          pld_privacy_accountant.NeighborRel.REPLACE_ONE,
+          _REPLACE_ONE_NOT_ALLOWED_MESSAGE,
+      ),
+      (
           dp_event.RandomAllocationDpEvent(
               dp_event.GaussianDpEvent(2.0), 10, 100
           ),
@@ -166,6 +173,9 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
                                              dp_event.GaussianDpEvent(1.0)),
               dp_event.GaussianDpEvent(2.0),
           ]),
+          dp_event.ParallelComposedDpEvent(
+              [dp_event.GaussianDpEvent(1.0), dp_event.GaussianDpEvent(2.0)]
+          ),
       ],
       neighboring_relation=[
           pld_privacy_accountant.NeighborRel.ADD_OR_REMOVE_ONE,
@@ -259,6 +269,9 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
       dp_event.PoissonSampledDpEvent(0.1, dp_event.GaussianDpEvent(0)),
       dp_event.PoissonSampledDpEvent(0.1, dp_event.LaplaceDpEvent(0)),
       dp_event.MixtureOfGaussiansDpEvent(0, [1, 2], [0.5, 0.5]),
+      dp_event.ParallelComposedDpEvent(
+          [dp_event.GaussianDpEvent(1.0), dp_event.GaussianDpEvent(0)]
+      ),
   )
   def test_additive_noise_mechanisms_with_zero_noise_multiplier(self, event):
     accountant = pld_privacy_accountant.PLDAccountant()
@@ -586,6 +599,150 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
     self.assertEqual(accountant.get_epsilon(0.01), math.inf)
     self.assertEqual(accountant.get_true_positive_rates(0.1), 1)
     self.assertEqual(accountant.get_gdp_parameter_estimate(), math.inf)
+
+  def test_parallel_composed_empty(self):
+    accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    accountant.compose(dp_event.ParallelComposedDpEvent([]), count=3)
+    self.assertEqual(accountant.get_delta(0.0), 0)
+    self.assertEqual(accountant.get_epsilon(0.0), 0)
+
+  @parameterized.parameters(
+      (
+          dp_event.GaussianDpEvent(1.0),
+          pld_privacy_accountant.NeighborRel.ADD_OR_REMOVE_ONE,
+      ),
+      (
+          dp_event.GaussianDpEvent(1.0),
+          pld_privacy_accountant.NeighborRel.REPLACE_ONE,
+      ),
+      (
+          dp_event.PoissonSampledDpEvent(0.1, dp_event.GaussianDpEvent(0.8)),
+          pld_privacy_accountant.NeighborRel.ADD_OR_REMOVE_ONE,
+      ),
+      (
+          dp_event.EpsilonDeltaDpEvent(1.0, 1e-5),
+          pld_privacy_accountant.NeighborRel.ADD_OR_REMOVE_ONE,
+      ),
+      (
+          dp_event.RandomizedResponseDpEvent(0.2, 4),
+          pld_privacy_accountant.NeighborRel.REPLACE_ONE,
+      ),
+  )
+  def test_parallel_composed_single_event(self, event, neighboring_relation):
+    parallel_accountant = pld_privacy_accountant.PLDAccountant(
+        neighboring_relation, value_discretization_interval=1e-3
+    )
+    parallel_accountant.compose(dp_event.ParallelComposedDpEvent([event]))
+    accountant = pld_privacy_accountant.PLDAccountant(
+        neighboring_relation, value_discretization_interval=1e-3
+    )
+    accountant.compose(event)
+    for epsilon in [0.0, 0.5, 1.0, 2.0, 4.0]:
+      self.assertAlmostEqual(
+          parallel_accountant.get_delta(epsilon), accountant.get_delta(epsilon)
+      )
+    self.assertAlmostEqual(
+        parallel_accountant.get_epsilon(1e-5), accountant.get_epsilon(1e-5)
+    )
+
+  def test_parallel_composed_dominates_each_event(self):
+    events = [
+        dp_event.GaussianDpEvent(1.0),
+        dp_event.LaplaceDpEvent(0.7),
+        dp_event.PoissonSampledDpEvent(0.2, dp_event.GaussianDpEvent(0.5)),
+        dp_event.EpsilonDeltaDpEvent(0.5, 1e-6),
+    ]
+    parallel_accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    parallel_accountant.compose(
+        dp_event.ParallelComposedDpEvent(events), count=3
+    )
+    for event in events:
+      accountant = pld_privacy_accountant.PLDAccountant(
+          value_discretization_interval=1e-3
+      )
+      accountant.compose(event, count=3)
+      for epsilon in [0.0, 0.5, 1.0, 2.0, 4.0]:
+        self.assertGreaterEqual(
+            parallel_accountant.get_delta(epsilon),
+            accountant.get_delta(epsilon),
+        )
+      self.assertGreaterEqual(
+          parallel_accountant.get_epsilon(1e-3), accountant.get_epsilon(1e-3)
+      )
+
+  def test_parallel_composed_count_matches_repeated_composition(self):
+    event = dp_event.ParallelComposedDpEvent([
+        dp_event.GaussianDpEvent(1.0),
+        dp_event.PoissonSampledDpEvent(0.2, dp_event.GaussianDpEvent(0.5)),
+    ])
+    batch_accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    batch_accountant.compose(event, count=4)
+    stepwise_accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    for _ in range(4):
+      stepwise_accountant.compose(event)
+    self.assertAlmostEqual(
+        batch_accountant.get_delta(1.0),
+        stepwise_accountant.get_delta(1.0),
+        delta=1e-6,
+    )
+    self.assertAlmostEqual(
+        batch_accountant.get_epsilon(1e-3),
+        stepwise_accountant.get_epsilon(1e-3),
+        delta=1e-6,
+    )
+
+  def test_parallel_composed_nested(self):
+    event_a = dp_event.GaussianDpEvent(1.0)
+    event_b = dp_event.LaplaceDpEvent(1.0)
+    event_c = dp_event.PoissonSampledDpEvent(0.3, dp_event.GaussianDpEvent(0.7))
+    nested_accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    nested_accountant.compose(
+        dp_event.ParallelComposedDpEvent(
+            [event_a, dp_event.ParallelComposedDpEvent([event_b, event_c])]
+        )
+    )
+    flat_accountant = pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-3
+    )
+    flat_accountant.compose(
+        dp_event.ParallelComposedDpEvent([event_a, event_b, event_c])
+    )
+    for epsilon in [0.0, 0.5, 1.0, 2.0, 4.0]:
+      self.assertAlmostEqual(
+          nested_accountant.get_delta(epsilon),
+          flat_accountant.get_delta(epsilon),
+      )
+
+  def test_parallel_composed_non_private(self):
+    accountant = pld_privacy_accountant.PLDAccountant()
+    event = dp_event.ParallelComposedDpEvent(
+        [dp_event.GaussianDpEvent(1.0), dp_event.NonPrivateDpEvent()]
+    )
+    self.assertTrue(accountant.supports(event))
+    accountant.compose(event)
+    self.assertEqual(accountant.get_delta(1.0), 1)
+    self.assertEqual(accountant.get_epsilon(1e-5), math.inf)
+
+  def test_parallel_composed_unsupported_subevent(self):
+    accountant = pld_privacy_accountant.PLDAccountant()
+    event = dp_event.ParallelComposedDpEvent(
+        [dp_event.GaussianDpEvent(1.0), dp_event.UnsupportedDpEvent()]
+    )
+    self.assertFalse(accountant.supports(event))
+    with self.assertRaisesRegex(
+        privacy_accountant.UnsupportedEventError, 'caused by subevent'
+    ):
+      accountant.compose(event)
 
 
 if __name__ == '__main__':
