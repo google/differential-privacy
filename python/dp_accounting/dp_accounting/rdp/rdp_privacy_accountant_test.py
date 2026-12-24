@@ -287,6 +287,11 @@ class RdpPrivacyAccountantTest(
     accountant.compose(dp_event.GaussianDpEvent(0))
     self.assertEqual(accountant.get_epsilon(1e-1), np.inf)
 
+  def test_epsilon_non_private_laplace(self):
+    accountant = rdp_privacy_accountant.RdpAccountant([3.14159])
+    accountant.compose(dp_event.LaplaceDpEvent(0))
+    self.assertEqual(accountant.get_epsilon(1e-1), np.inf)
+
   @parameterized.named_parameters(
       (
           'add_or_remove_one',
