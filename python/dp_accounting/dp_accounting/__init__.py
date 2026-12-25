@@ -50,6 +50,8 @@ from dp_accounting.gaussian_mechanism import get_delta_gaussian
 from dp_accounting.gaussian_mechanism import get_epsilon_gaussian
 from dp_accounting.gaussian_mechanism import get_sigma_gaussian
 from dp_accounting.mechanism_calibration import calibrate_dp_mechanism
+from dp_accounting.mechanism_calibration import calibrate_gdp_mechanism
+from dp_accounting.mechanism_calibration import calibrate_tpr_fpr_mechanism
 from dp_accounting.mechanism_calibration import ExplicitBracketInterval
 from dp_accounting.mechanism_calibration import LowerEndpointAndGuess
 from dp_accounting.pld.pld_privacy_accountant import PLDAccountant

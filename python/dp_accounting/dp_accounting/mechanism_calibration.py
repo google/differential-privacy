@@ -17,8 +17,8 @@ Algorithms to optimize some quantity while remaining within a specified privacy
 budget.
 """
 
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Protocol, TypeVar
 
 import attr
 import numpy as np
@@ -26,6 +26,42 @@ from scipy import optimize
 
 from dp_accounting import dp_event
 from dp_accounting import privacy_accountant
+
+
+class _ComposableAccountant(Protocol):
+  """Protocol for accountants supporting `ledger` and `compose`."""
+
+  @property
+  def ledger(self) -> dp_event.DpEvent:
+    ...
+
+  def compose(self, event: dp_event.DpEvent, count: int = 1) -> Any:
+    ...
+
+
+class GdpAccountant(_ComposableAccountant, Protocol):
+  """Protocol for accountants supporting approximate mu-GDP estimation."""
+
+  def get_gdp_parameter_estimate(
+      self,
+      approximation_parameter: float = 1e-12,
+      deltas: np.ndarray | None = None,
+  ) -> float:
+    ...
+
+
+class TprFprAccountant(_ComposableAccountant, Protocol):
+  """Protocol for accountants supporting TPR-FPR upper-bound computation."""
+
+  def get_true_positive_rates(
+      self,
+      false_positive_rates: float | np.ndarray,
+      deltas: np.ndarray | None = None,
+  ) -> float | np.ndarray:
+    ...
+
+
+_AccountantT = TypeVar('_AccountantT', bound=_ComposableAccountant)
 
 
 class BracketInterval:
@@ -54,16 +90,16 @@ class NonEmptyAccountantError(Exception):
 
 def _search_for_explicit_bracket_interval(
     bracket_interval: LowerEndpointAndGuess,
-    epsilon_gap: Callable[[float], float],
+    gap_fn: Callable[[float], float],
 ) -> ExplicitBracketInterval:
   """Explores exponentially sized intervals to find an explicit bracket.
 
   Args:
     bracket_interval: A LowerEndpointAndGuess which will be expanded to find an
       explicit interval.
-    epsilon_gap: Function computing the epsilon at the provided value minus the
-      target epsilon. It is assumed that this function is monotonic with respect
-      to its parameter, otherwise the search could fail.
+    gap_fn: Function computing the privacy metric at the provided value minus
+      the target. It is assumed that this function is monotonic with respect to
+      its parameter, otherwise the search could fail.
 
   Returns:
     A valid ExplicitBracketInterval.
@@ -86,7 +122,7 @@ def _search_for_explicit_bracket_interval(
   scale = guess - endpoint
   upper = lower = guess
   search_up = search_down = True
-  next_upper_value = next_lower_value = epsilon_gap(guess)
+  next_upper_value = next_lower_value = gap_fn(guess)
   orig_sign = np.sign(next_upper_value)
   up_power = down_power = 0
 
@@ -100,9 +136,9 @@ def _search_for_explicit_bracket_interval(
       if up_power >= 30:
         search_up = False
       try:
-        next_upper_value = epsilon_gap(next_upper)
+        next_upper_value = gap_fn(next_upper)
         if np.isnan(next_upper_value):
-          raise ValueError('Got NaN for epsilon gap.')
+          raise ValueError('Got NaN for privacy gap.')
         elif np.sign(next_upper_value) != orig_sign:
           return ExplicitBracketInterval(upper, next_upper)
         upper = next_upper
@@ -114,9 +150,9 @@ def _search_for_explicit_bracket_interval(
       if down_power <= -30:
         search_down = False
       try:
-        next_lower_value = epsilon_gap(next_lower)
+        next_lower_value = gap_fn(next_lower)
         if np.isnan(next_lower_value):
-          raise ValueError('Got NaN for epsilon gap.')
+          raise ValueError('Got NaN for privacy gap.')
         elif np.sign(next_lower_value) != orig_sign:
           return ExplicitBracketInterval(next_lower, lower)
         lower = next_lower
@@ -182,6 +218,118 @@ def _bisect(
     return _bisect(function, middle, upper, tol, middle_value, upper_value)
 
 
+def _calibrate_mechanism(
+    make_fresh_accountant: Callable[[], _AccountantT],
+    make_event_from_param: Callable[[Any], dp_event.DpEvent],
+    compute_gap: Callable[[_AccountantT], float],
+    bracket_interval: BracketInterval | None = None,
+    discrete: bool = False,
+    tol: float | None = None,
+) -> float | int:
+  """Searches for an optimal parameter where `compute_gap` is non-positive.
+
+  Args:
+    make_fresh_accountant: A callable returning a fresh, empty accountant.
+    make_event_from_param: A callable mapping a parameter value (float, or int
+      if `discrete` is True) to a `DpEvent`.
+    compute_gap: A callable mapping a composed accountant to a signed gap that
+      is non-positive iff the privacy constraint is satisfied.
+    bracket_interval: A BracketInterval specifying the search interval. If None,
+      searches for a non-negative bracket starting from [0, 1].
+    discrete: Whether the parameter is restricted to integer values.
+    tol: Tolerance in parameter space.
+
+  Returns:
+    A parameter value within `tol` of the root with non-positive gap (an int if
+    `discrete` is True, otherwise a float).
+  """
+  if not callable(make_fresh_accountant):
+    raise TypeError(
+        'make_fresh_accountant must be callable. '
+        f'found {type(make_fresh_accountant)}.'
+    )
+
+  if not callable(make_event_from_param):
+    raise TypeError(
+        'make_event_from_param must be callable. '
+        f'found {type(make_event_from_param)}.'
+    )
+
+  if bracket_interval is None:
+    bracket_interval = LowerEndpointAndGuess(0, 1)
+
+  def gap_fn(x: float) -> float:
+    if discrete:
+      x = round(x)
+    event = make_event_from_param(x)
+    accountant = make_fresh_accountant()
+    if not isinstance(accountant.ledger, dp_event.NoOpDpEvent):
+      raise NonEmptyAccountantError()
+    accountant.compose(event)
+    return compute_gap(accountant)
+
+  if isinstance(bracket_interval, LowerEndpointAndGuess):
+    interval = _search_for_explicit_bracket_interval(bracket_interval, gap_fn)
+  elif isinstance(bracket_interval, ExplicitBracketInterval):
+    interval = bracket_interval
+    if interval.endpoint_1 >= interval.endpoint_2:
+      raise ValueError(
+          f'bracket_interval.endpoint_1 ({interval.endpoint_1}) must be less'
+          f' than bracket_interval.endpoint_2 ({interval.endpoint_2}).'
+      )
+  else:
+    raise TypeError(
+        f'Unrecognized bracket_interval type: {type(bracket_interval)}'
+    )
+
+  if tol is None:
+    interval_width = interval.endpoint_2 - interval.endpoint_1
+    tol = 1.0 if discrete else 1e-6 * interval_width
+  elif discrete:
+    tol = max(tol, 1.0)
+  elif tol <= 0:
+    raise ValueError(f'tol must be positive. Found {tol}.')
+
+  try:
+    root, result = optimize.brentq(
+        gap_fn,
+        interval.endpoint_1,
+        interval.endpoint_2,
+        xtol=tol,
+        full_output=True,
+    )
+  except ValueError as err:
+    raise ValueError(
+        '`brentq` raised ValueError. This often means the supplied bracket '
+        f'interval {interval} did not bracket a solution.'
+    ) from err
+
+  if not result.converged:
+    root = None
+  else:
+    # We need to ensure that gap is not positive, guaranteeing the returned
+    # parameter gives no less privacy than was requested. Since gap_fn can be
+    # expensive to compute, we first try values near the returned root.
+    # Considering brentq's contract that there exists a root within tol of the
+    # returned value, in most cases adding +/- tol will suffice.
+    if gap_fn(root) > 0:
+      if gap_fn(root + tol) < 0:
+        root += tol
+      elif gap_fn(root - tol) < 0:
+        root -= tol
+      else:
+        root = None
+
+  if root is None:
+    # Fallback to custom bisection that guarantees root with non-positive value.
+    root = _bisect(gap_fn, interval.endpoint_1, interval.endpoint_2, tol)
+
+  if discrete:
+    root = round(root)
+
+  return root
+
+
 def calibrate_dp_mechanism(
     make_fresh_accountant: Callable[[], privacy_accountant.PrivacyAccountant],
     make_event_from_param: Callable[[Any], dp_event.DpEvent],
@@ -237,18 +385,6 @@ def calibrate_dp_mechanism(
     NonEmptyAccountantError: if make_fresh_accountant returns an accountant with
       nonempty ledger.
   """
-  if not callable(make_fresh_accountant):
-    raise TypeError(
-        'make_fresh_accountant must be callable. '
-        f'found {type(make_fresh_accountant)}.'
-    )
-
-  if not callable(make_event_from_param):
-    raise TypeError(
-        'make_event_from_param must be callable. '
-        f'found {type(make_event_from_param)}.'
-    )
-
   if target_epsilon < 0:
     raise ValueError(
         f'target_epsilon must be nonnegative. Found {target_epsilon}.'
@@ -259,77 +395,224 @@ def calibrate_dp_mechanism(
         f'target_delta must be in range [0, 1]. Found {target_delta}.'
     )
 
-  if bracket_interval is None:
-    bracket_interval = LowerEndpointAndGuess(0, 1)
+  return _calibrate_mechanism(
+      make_fresh_accountant=make_fresh_accountant,
+      make_event_from_param=make_event_from_param,
+      compute_gap=lambda acc: acc.get_epsilon(target_delta) - target_epsilon,
+      bracket_interval=bracket_interval,
+      discrete=discrete,
+      tol=tol,
+  )
 
-  def epsilon_gap(x: float) -> float:
-    if discrete:
-      x = round(x)
-    event = make_event_from_param(x)
-    accountant = make_fresh_accountant()
-    if not isinstance(accountant.ledger, dp_event.NoOpDpEvent):
-      raise NonEmptyAccountantError()
-    return accountant.compose(event).get_epsilon(target_delta) - target_epsilon
 
-  if isinstance(bracket_interval, LowerEndpointAndGuess):
-    interval = _search_for_explicit_bracket_interval(
-        bracket_interval, epsilon_gap
-    )
-  elif isinstance(bracket_interval, ExplicitBracketInterval):
-    interval = bracket_interval
-    if interval.endpoint_1 >= interval.endpoint_2:
-      raise ValueError(
-          f'bracket_interval.endpoint_1 ({interval.endpoint_1}) must be less'
-          f' than bracket_interval.endpoint_2 ({interval.endpoint_2}).'
-      )
-  else:
-    raise TypeError(
-        f'Unrecognized bracket_interval type: {type(bracket_interval)}'
-    )
+def _validate_deltas(deltas: np.ndarray) -> np.ndarray:
+  """Validates that `deltas` is a non-empty 1D array with values in [0, 1]."""
+  deltas_arr = np.asarray(deltas, dtype=float)
+  if deltas_arr.ndim != 1 or deltas_arr.size == 0:
+    raise ValueError('deltas must be a non-empty 1D array.')
+  if not np.all((0 <= deltas_arr) & (deltas_arr <= 1)):
+    raise ValueError(f'deltas must be in range [0, 1]. Found {deltas_arr}.')
+  return deltas_arr
 
-  if tol is None:
-    interval_width = interval.endpoint_2 - interval.endpoint_1
-    tol = 1.0 if discrete else 1e-6 * interval_width
-  elif discrete:
-    tol = max(tol, 1.0)
-  elif tol <= 0:
-    raise ValueError(f'tol must be positive. Found {tol}.')
 
-  try:
-    root, result = optimize.brentq(
-        epsilon_gap,
-        interval.endpoint_1,
-        interval.endpoint_2,
-        xtol=tol,
-        full_output=True,
-    )
-  except ValueError as err:
+def calibrate_gdp_mechanism(
+    make_fresh_accountant: Callable[[], GdpAccountant],
+    make_event_from_param: Callable[[Any], dp_event.DpEvent],
+    target_mu: float,
+    approximation_parameter: float = 1e-12,
+    deltas: np.ndarray | None = None,
+    bracket_interval: BracketInterval | None = None,
+    discrete: bool = False,
+    tol: float | None = None,
+) -> float | int:
+  r"""Searches for optimal mechanism parameter value within a mu-GDP budget.
+
+  Uses `get_gdp_parameter_estimate` on the accountant (e.g., `PLDAccountant`) to
+  find a parameter value whose upper-bounding approximate mu-GDP parameter is at
+  most `target_mu` at the given `approximation_parameter`.
+
+  Args:
+    make_fresh_accountant: A callable with no parameters that returns a freshly
+      initialized `GdpAccountant` (e.g., `PLDAccountant`). It is an error for
+      the initialized accountant's `ledger` property to return anything besides
+      `NoOpDpEvent`.
+    make_event_from_param: A callable that takes a parameter value (a float, or
+      an int if `discrete` is True) as an argument and creates a `DpEvent`
+      representing the mechanism defined using that value.
+    target_mu: The target (non-negative) approximate mu-GDP parameter.
+    approximation_parameter: Parameter d passed to `get_gdp_parameter_estimate`,
+      such that the TPR-FPR curve of the mechanism is upper bounded by the
+      mu-GDP TPR-FPR curve plus d. Must be in `(0, 1]`.
+    deltas: Optional non-empty 1D array of deltas in `[0, 1]` passed to
+      `get_gdp_parameter_estimate`, with `min(deltas) <=
+      approximation_parameter`. If `None`, the accountant's default grid is
+      used.
+    bracket_interval: A BracketInterval used to determine the upper and lower
+      endpoints of the search interval. If `None`, searches for a non-negative
+      bracket starting from `[0, 1]`.
+    discrete: Whether the parameter is restricted to integer values. See
+      `calibrate_dp_mechanism` for details.
+    tol: The tolerance, in parameter space. If `None`, `tol` is set to 1e-6
+      times the bracket interval width for continuous parameters or 1.0 for
+      discrete parameters.
+
+  Returns:
+    A value of the parameter within `tol` of the optimum subject to the mu-GDP
+    constraint. If `discrete=True`, returns an int; otherwise returns a float.
+
+  Raises:
+    NoBracketIntervalFoundError: if `bracket_interval` is
+      `LowerEndpointAndGuess` and no valid bracket can be found within a factor
+      of 2**30 of the original guess.
+    NonEmptyAccountantError: if `make_fresh_accountant` returns an accountant
+      with a nonempty ledger.
+    ValueError: if `target_mu`, `approximation_parameter`, or `deltas` is
+      invalid.
+  """
+  if not target_mu >= 0:
+    raise ValueError(f'target_mu must be nonnegative. Found {target_mu}.')
+
+  if not 0 < approximation_parameter <= 1:
     raise ValueError(
-        '`brentq` raised ValueError. This often means the supplied bracket '
-        f'interval {interval} did not bracket a solution.'
-    ) from err
+        'approximation_parameter must be in range (0, 1]. '
+        f'Found {approximation_parameter}.'
+    )
 
-  if not result.converged:
-    root = None
-  else:
-    # We need to ensure that gap is not positive, guaranteeing the returned
-    # parameter gives no less privacy than was requested. Since epsilon_gap can
-    # be expensive to compute, we first try values near the returned root.
-    # Considering brentq's contract that there exists a root within tol of the
-    # returned value, in most cases adding +/- tol will suffice.
-    if epsilon_gap(root) > 0:
-      if epsilon_gap(root + tol) < 0:
-        root += tol
-      elif epsilon_gap(root - tol) < 0:
-        root -= tol
-      else:
-        root = None
+  if deltas is not None:
+    deltas = _validate_deltas(deltas)
+    if np.min(deltas) > approximation_parameter:
+      raise ValueError(
+          'deltas must satisfy min(deltas) <= approximation_parameter '
+          f'({approximation_parameter}).'
+      )
 
-  if root is None:
-    # Fallback to custom bisection that guarantees root with non-positive value.
-    root = _bisect(epsilon_gap, interval.endpoint_1, interval.endpoint_2, tol)
+  def compute_gap(accountant: GdpAccountant) -> float:
+    mu = accountant.get_gdp_parameter_estimate(
+        approximation_parameter=approximation_parameter, deltas=deltas
+    )
+    return float(mu) - target_mu
 
-  if discrete:
-    root = round(root)
+  return _calibrate_mechanism(
+      make_fresh_accountant=make_fresh_accountant,
+      make_event_from_param=make_event_from_param,
+      compute_gap=compute_gap,
+      bracket_interval=bracket_interval,
+      discrete=discrete,
+      tol=tol,
+  )
 
-  return root
+
+def calibrate_tpr_fpr_mechanism(
+    make_fresh_accountant: Callable[[], TprFprAccountant],
+    make_event_from_param: Callable[[Any], dp_event.DpEvent],
+    false_positive_rates: float | Sequence[float] | np.ndarray,
+    target_true_positive_rates: float | Sequence[float] | np.ndarray,
+    deltas: np.ndarray | None = None,
+    bracket_interval: BracketInterval | None = None,
+    discrete: bool = False,
+    tol: float | None = None,
+) -> float | int:
+  r"""Searches for optimal mechanism parameter satisfying TPR-FPR bounds.
+
+  Uses `get_true_positive_rates` on the accountant (e.g., `PLDAccountant`) to
+  find a parameter value such that, for every index `i`, the upper bound on the
+  mechanism's true positive rate at `false_positive_rates[i]` is at most
+  `target_true_positive_rates[i]`.
+
+  Note that when using `PLDAccountant`, the bounds are computed assuming the DP
+  guarantees are symmetric (i.e., taking the worse of the two epsilons in both
+  directions), which gives a valid but potentially pessimistic upper bound for
+  asymmetric mechanisms.
+
+  Args:
+    make_fresh_accountant: A callable with no parameters that returns a freshly
+      initialized `TprFprAccountant` (e.g., `PLDAccountant`). It is an error for
+      the initialized accountant's `ledger` property to return anything besides
+      `NoOpDpEvent`.
+    make_event_from_param: A callable that takes a parameter value (a float, or
+      an int if `discrete` is True) as an argument and creates a `DpEvent`
+      representing the mechanism defined using that value.
+    false_positive_rates: A scalar float or non-empty 1D sequence or array of
+      false positive rates in `(0, 1)`.
+    target_true_positive_rates: A scalar float or non-empty 1D sequence or array
+      of target upper bounds on the true positive rates in `[0, 1]`, of the same
+      length as `false_positive_rates`. Each entry must be at least the
+      corresponding entry in `false_positive_rates`.
+    deltas: Optional non-empty 1D array of deltas in `[0, 1]` passed to
+      `get_true_positive_rates`. If `None`, the accountant's default grid is
+      used.
+    bracket_interval: A BracketInterval used to determine the upper and lower
+      endpoints of the search interval. If `None`, searches for a non-negative
+      bracket starting from `[0, 1]`.
+    discrete: Whether the parameter is restricted to integer values. See
+      `calibrate_dp_mechanism` for details.
+    tol: The tolerance, in parameter space. If `None`, `tol` is set to 1e-6
+      times the bracket interval width for continuous parameters or 1.0 for
+      discrete parameters.
+
+  Returns:
+    A value of the parameter within `tol` of the optimum subject to all TPR-FPR
+    constraints. If `discrete=True`, returns an int; otherwise returns a float.
+
+  Raises:
+    NoBracketIntervalFoundError: if `bracket_interval` is
+      `LowerEndpointAndGuess` and no valid bracket can be found within a factor
+      of 2**30 of the original guess.
+    NonEmptyAccountantError: if `make_fresh_accountant` returns an accountant
+      with a nonempty ledger.
+    ValueError: if `false_positive_rates` or `target_true_positive_rates` are
+      not scalar or 1D, are empty, have different lengths, have any FPR outside
+      `(0, 1)`, have any target TPR outside `[0, 1]`, or have any target TPR
+      smaller than the corresponding FPR; or if `deltas` is not a non-empty 1D
+      array with values in `[0, 1]`.
+  """
+  fprs = np.atleast_1d(np.asarray(false_positive_rates, dtype=float))
+  target_tprs = np.atleast_1d(
+      np.asarray(target_true_positive_rates, dtype=float)
+  )
+
+  if fprs.ndim != 1 or target_tprs.ndim != 1:
+    raise ValueError(
+        'false_positive_rates and target_true_positive_rates must be scalar'
+        ' or 1D.'
+    )
+  if fprs.size == 0:
+    raise ValueError(
+        'false_positive_rates and target_true_positive_rates must be non-empty.'
+    )
+  if fprs.shape != target_tprs.shape:
+    raise ValueError(
+        'false_positive_rates and target_true_positive_rates must have the '
+        f'same length. Found {fprs.size} and {target_tprs.size}.'
+    )
+  if not np.all((0 < fprs) & (fprs < 1)):
+    raise ValueError(
+        f'false_positive_rates must be in range (0, 1). Found {fprs}.'
+    )
+  if not np.all((0 <= target_tprs) & (target_tprs <= 1)):
+    raise ValueError(
+        'target_true_positive_rates must be in range [0, 1]. '
+        f'Found {target_tprs}.'
+    )
+  if np.any(target_tprs < fprs):
+    raise ValueError(
+        'Each target true positive rate must be at least the corresponding '
+        'false positive rate.'
+    )
+  if deltas is not None:
+    deltas = _validate_deltas(deltas)
+
+  def compute_gap(accountant: TprFprAccountant) -> float:
+    tprs = np.asarray(
+        accountant.get_true_positive_rates(fprs, deltas=deltas), dtype=float
+    )
+    return float(np.max(tprs - target_tprs))
+
+  return _calibrate_mechanism(
+      make_fresh_accountant=make_fresh_accountant,
+      make_event_from_param=make_event_from_param,
+      compute_gap=compute_gap,
+      bracket_interval=bracket_interval,
+      discrete=discrete,
+      tol=tol,
+  )
