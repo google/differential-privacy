@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from collections.abc import Callable
+import math
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -21,6 +22,7 @@ import numpy as np
 from dp_accounting import dp_event
 from dp_accounting import mechanism_calibration
 from dp_accounting import privacy_accountant
+from dp_accounting.pld import pld_privacy_accountant
 
 
 @attr.s(frozen=True, slots=True, auto_attribs=True)
@@ -30,10 +32,16 @@ class FakeEvent(dp_event.DpEvent):
 
 class FakeAccountant(privacy_accountant.PrivacyAccountant):
 
-  def __init__(self, value_to_epsilon: Callable[[float], float]):
+  def __init__(
+      self,
+      value_to_metric: Callable[[float], float] = lambda x: x,
+      value_to_tprs: Callable[[float, np.ndarray], np.ndarray] | None = None,
+  ):
     super().__init__(privacy_accountant.NeighboringRelation.ADD_OR_REMOVE_ONE)
     self._value = 0.0
-    self._value_to_epsilon = value_to_epsilon
+    self._value_to_metric = value_to_metric
+    self._value_to_tprs = value_to_tprs
+    self.last_kwargs = {}
 
   def _maybe_compose(
       self, event: dp_event.DpEvent, count: int, do_compose: bool
@@ -43,9 +51,33 @@ class FakeAccountant(privacy_accountant.PrivacyAccountant):
           invalid_event=event, error_message='Expected FakeEvent.'
       )
     self._value = event.param
+    return None
 
   def get_epsilon(self, target_delta: float) -> float:
-    return self._value_to_epsilon(self._value)
+    self.last_kwargs = {'target_delta': target_delta}
+    return self._value_to_metric(self._value)
+
+  def get_gdp_parameter_estimate(
+      self,
+      approximation_parameter: float = 1e-12,
+      deltas: np.ndarray | None = None,
+  ) -> float:
+    self.last_kwargs = {
+        'approximation_parameter': approximation_parameter,
+        'deltas': deltas,
+    }
+    return self._value_to_metric(self._value)
+
+  def get_true_positive_rates(
+      self,
+      false_positive_rates: float | np.ndarray,
+      deltas: np.ndarray | None = None,
+  ) -> float | np.ndarray:
+    self.last_kwargs = {'deltas': deltas}
+    assert self._value_to_tprs is not None
+    return self._value_to_tprs(
+        self._value, np.asarray(false_positive_rates, dtype=float)
+    )
 
 
 class MechanismCalibrationTest(parameterized.TestCase):
@@ -59,6 +91,7 @@ class MechanismCalibrationTest(parameterized.TestCase):
       ('trig_one', lambda x: np.cos(x / 3) + 2, 3 * np.pi / 2),
       ('trig_two', lambda x: np.sin(x - 5) + (x + 3) / 4, 5),
       ('trig_three', lambda x: (13 - x) / 4 - np.sin(x - 5), 5),
+      ('decreasing_with_inf', lambda x: math.inf if x < 1.0 else 4.0 / x, 2.0),
   )
   def test_basic_inversion(self, eps_fn, expected):
 
@@ -325,6 +358,297 @@ class MechanismCalibrationTest(parameterized.TestCase):
           target_delta=0.0,
           bracket_interval=mechanism_calibration.ExplicitBracketInterval(0, 1),
       )
+
+  # All three calibration functions delegate to the shared _calibrate_mechanism
+  # helper, so verifying that each forwards shared and accountant-specific
+  # arguments implies the calibrate_dp_mechanism solver tests above apply to the
+  # other methods too.
+  @parameterized.named_parameters(
+      (
+          'dp',
+          lambda **kw: mechanism_calibration.calibrate_dp_mechanism(
+              target_epsilon=2.5, target_delta=1e-6, **kw
+          ),
+          {'target_delta': 1e-6},
+      ),
+      (
+          'gdp',
+          lambda **kw: mechanism_calibration.calibrate_gdp_mechanism(
+              target_mu=2.5,
+              approximation_parameter=1e-9,
+              deltas=np.array([1e-10, 0.5]),
+              **kw,
+          ),
+          {
+              'approximation_parameter': 1e-9,
+              'deltas': np.array([1e-10, 0.5]),
+          },
+      ),
+      (
+          'tpr_fpr',
+          lambda **kw: mechanism_calibration.calibrate_tpr_fpr_mechanism(
+              false_positive_rates=0.1,
+              target_true_positive_rates=0.35,
+              deltas=np.array([0.0, 0.5]),
+              **kw,
+          ),
+          {'deltas': np.array([0.0, 0.5])},
+      ),
+  )
+  def test_forwards_shared_calibration_args(
+      self, calibrate_fn, expected_kwargs
+  ):
+    created = []
+
+    def make_accountant():
+      accountant = FakeAccountant(
+          value_to_metric=lambda x: x,
+          value_to_tprs=lambda x, f: np.minimum(1.0, f + 0.1 * x),
+      )
+      created.append(accountant)
+      return accountant
+
+    bracket = mechanism_calibration.ExplicitBracketInterval(0, 5)
+
+    value = calibrate_fn(
+        make_fresh_accountant=make_accountant,
+        make_event_from_param=FakeEvent,
+        bracket_interval=bracket,
+        discrete=True,
+    )
+    self.assertIsInstance(value, int)
+    self.assertEqual(value, 2)
+    self.assertEqual(created[-1].last_kwargs.keys(), expected_kwargs.keys())
+    for key, expected in expected_kwargs.items():
+      np.testing.assert_array_equal(created[-1].last_kwargs[key], expected)
+
+    with self.assertRaisesRegex(ValueError, 'tol'):
+      calibrate_fn(
+          make_fresh_accountant=make_accountant,
+          make_event_from_param=FakeEvent,
+          bracket_interval=bracket,
+          tol=-1,
+      )
+
+    with self.assertRaisesRegex(ValueError, 'did not bracket'):
+      calibrate_fn(
+          make_fresh_accountant=make_accountant,
+          make_event_from_param=FakeEvent,
+          bracket_interval=mechanism_calibration.ExplicitBracketInterval(3, 5),
+      )
+
+    def make_nonempty():
+      accountant = make_accountant()
+      accountant.compose(FakeEvent(1.0))
+      return accountant
+
+    with self.assertRaises(mechanism_calibration.NonEmptyAccountantError):
+      calibrate_fn(
+          make_fresh_accountant=make_nonempty,
+          make_event_from_param=FakeEvent,
+          bracket_interval=bracket,
+      )
+
+  @parameterized.named_parameters(
+      ('scalar_point', 0.1, 0.3, 2.0),
+      ('single_point', [0.1], [0.3], 2.0),
+      ('first_point_binding', [0.1, 0.2], [0.3, 0.6], 2.0),
+      ('second_point_binding', [0.1, 0.2], [0.5, 0.4], 2.0),
+  )
+  def test_calibrate_tpr_fpr_mechanism(self, fprs, target_tprs, expected):
+    created = []
+    deltas = np.array([0.0, 0.5])
+    tpr_fn = lambda x, f: np.minimum(1.0, f + 0.1 * x)
+
+    def make_accountant():
+      acc = FakeAccountant(value_to_tprs=tpr_fn)
+      created.append(acc)
+      return acc
+
+    value = mechanism_calibration.calibrate_tpr_fpr_mechanism(
+        make_fresh_accountant=make_accountant,
+        make_event_from_param=FakeEvent,
+        false_positive_rates=fprs,
+        target_true_positive_rates=target_tprs,
+        deltas=deltas,
+        bracket_interval=mechanism_calibration.ExplicitBracketInterval(0, 5),
+        tol=1e-12,
+    )
+
+    self.assertIsInstance(value, float)
+    self.assertAlmostEqual(value, expected)
+    actual = tpr_fn(value, np.atleast_1d(np.asarray(fprs, dtype=float)))
+    self.assertTrue(np.all(actual <= np.atleast_1d(np.asarray(target_tprs))))
+    np.testing.assert_array_equal(created[-1].last_kwargs['deltas'], deltas)
+
+  @parameterized.named_parameters(
+      ('negative_mu', -0.1, 1e-12, None, 'nonnegative'),
+      ('nan_mu', float('nan'), 1e-12, None, 'nonnegative'),
+      ('negative_approx', 1.0, -0.1, None, 'in range'),
+      ('zero_approx', 1.0, 0.0, None, 'in range'),
+      ('zero_approx_with_deltas', 1.0, 0.0, np.array([0.0, 0.5]), 'in range'),
+      ('approx_gt_one', 1.0, 1.1, None, 'in range'),
+      ('nan_approx', 1.0, float('nan'), None, 'in range'),
+      (
+          'deltas_min_too_large',
+          1.0,
+          1e-12,
+          np.array([1e-6, 1.0]),
+          'min\\(deltas\\)',
+      ),
+  )
+  def test_calibrate_gdp_mechanism_invalid_args(
+      self, target_mu, approx_param, deltas, error_regex
+  ):
+    with self.assertRaisesRegex(ValueError, error_regex):
+      mechanism_calibration.calibrate_gdp_mechanism(
+          make_fresh_accountant=FakeAccountant,
+          make_event_from_param=FakeEvent,
+          target_mu=target_mu,
+          approximation_parameter=approx_param,
+          deltas=deltas,
+          bracket_interval=mechanism_calibration.ExplicitBracketInterval(0, 5),
+      )
+
+  @parameterized.named_parameters(
+      ('not_1d', [[0.1]], [[0.2]], '1D'),
+      ('empty', [], [], 'non-empty'),
+      ('mismatched_length', [0.1, 0.2], [0.3], 'same length'),
+      ('fpr_negative', [-0.1], [0.2], 'false_positive_rates must be in range'),
+      ('fpr_zero', [0.0], [0.2], 'false_positive_rates must be in range'),
+      ('fpr_one', [1.0], [1.0], 'false_positive_rates must be in range'),
+      ('fpr_gt_one', [1.1], [1.0], 'false_positive_rates must be in range'),
+      (
+          'fpr_nan',
+          [float('nan')],
+          [0.5],
+          'false_positive_rates must be in range',
+      ),
+      (
+          'tpr_negative',
+          [0.1],
+          [-0.1],
+          'target_true_positive_rates must be in range',
+      ),
+      (
+          'tpr_gt_one',
+          [0.1],
+          [1.1],
+          'target_true_positive_rates must be in range',
+      ),
+      (
+          'tpr_nan',
+          [0.1],
+          [float('nan')],
+          'target_true_positive_rates must be in range',
+      ),
+      ('tpr_lt_fpr', [0.5], [0.4], 'at least the corresponding'),
+  )
+  def test_calibrate_tpr_fpr_mechanism_invalid_args(
+      self, fprs, target_tprs, error_regex
+  ):
+    with self.assertRaisesRegex(ValueError, error_regex):
+      mechanism_calibration.calibrate_tpr_fpr_mechanism(
+          make_fresh_accountant=lambda: FakeAccountant(
+              value_to_tprs=lambda x, f: f
+          ),
+          make_event_from_param=FakeEvent,
+          false_positive_rates=fprs,
+          target_true_positive_rates=target_tprs,
+          bracket_interval=mechanism_calibration.ExplicitBracketInterval(0, 5),
+      )
+
+  @parameterized.named_parameters(
+      ('0d', np.array(0.0), 'non-empty 1D'),
+      ('2d', np.array([[0.0, 0.5]]), 'non-empty 1D'),
+      ('empty', np.array([]), 'non-empty 1D'),
+      ('negative', np.array([-0.1, 0.5]), 'deltas must be'),
+      ('gt_one', np.array([0.0, 1.1]), 'deltas must be'),
+      ('nan', np.array([0.0, float('nan')]), 'deltas must be'),
+  )
+  def test_invalid_deltas(self, deltas, error_regex):
+    bracket = mechanism_calibration.ExplicitBracketInterval(0, 5)
+    with self.assertRaisesRegex(ValueError, error_regex):
+      mechanism_calibration.calibrate_gdp_mechanism(
+          make_fresh_accountant=FakeAccountant,
+          make_event_from_param=FakeEvent,
+          target_mu=1.0,
+          deltas=deltas,
+          bracket_interval=bracket,
+      )
+    with self.assertRaisesRegex(ValueError, error_regex):
+      mechanism_calibration.calibrate_tpr_fpr_mechanism(
+          make_fresh_accountant=lambda: FakeAccountant(
+              value_to_tprs=lambda x, f: f
+          ),
+          make_event_from_param=FakeEvent,
+          false_positive_rates=0.1,
+          target_true_positive_rates=0.5,
+          deltas=deltas,
+          bracket_interval=bracket,
+      )
+
+  def test_calibrate_gdp_mechanism_with_pld_accountant(self):
+    make_accountant = lambda: pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-2
+    )
+    deltas = np.logspace(-6, 0, num=20)
+    tol = 1e-2
+    sigma = mechanism_calibration.calibrate_gdp_mechanism(
+        make_fresh_accountant=make_accountant,
+        make_event_from_param=dp_event.GaussianDpEvent,
+        target_mu=1.0,
+        approximation_parameter=1e-5,
+        deltas=deltas,
+        bracket_interval=mechanism_calibration.ExplicitBracketInterval(
+            0.5, 5.0
+        ),
+        tol=tol,
+    )
+    mu = (
+        make_accountant()
+        .compose(dp_event.GaussianDpEvent(sigma))
+        .get_gdp_parameter_estimate(approximation_parameter=1e-5, deltas=deltas)
+    )
+    self.assertLessEqual(mu, 1.0)
+    smaller_sigma_mu = (
+        make_accountant()
+        .compose(dp_event.GaussianDpEvent(sigma - 2 * tol))
+        .get_gdp_parameter_estimate(approximation_parameter=1e-5, deltas=deltas)
+    )
+    self.assertGreater(smaller_sigma_mu, 1.0)
+
+  def test_calibrate_tpr_fpr_mechanism_with_pld_accountant(self):
+    make_accountant = lambda: pld_privacy_accountant.PLDAccountant(
+        value_discretization_interval=1e-2
+    )
+    deltas = np.concatenate(([0.0], np.logspace(-6, 0, num=20)))
+    fprs = np.array([0.05, 0.2])
+    target_tprs = np.array([0.3, 0.6])
+    tol = 1e-2
+    sigma = mechanism_calibration.calibrate_tpr_fpr_mechanism(
+        make_fresh_accountant=make_accountant,
+        make_event_from_param=dp_event.GaussianDpEvent,
+        false_positive_rates=fprs,
+        target_true_positive_rates=target_tprs,
+        deltas=deltas,
+        bracket_interval=mechanism_calibration.ExplicitBracketInterval(
+            0.5, 5.0
+        ),
+        tol=tol,
+    )
+    tprs = (
+        make_accountant()
+        .compose(dp_event.GaussianDpEvent(sigma))
+        .get_true_positive_rates(fprs, deltas=deltas)
+    )
+    self.assertTrue(np.all(tprs <= target_tprs))
+    smaller_sigma_tprs = (
+        make_accountant()
+        .compose(dp_event.GaussianDpEvent(sigma - 2 * tol))
+        .get_true_positive_rates(fprs, deltas=deltas)
+    )
+    self.assertTrue(np.any(smaller_sigma_tprs > target_tprs))
 
 
 if __name__ == '__main__':

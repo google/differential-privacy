@@ -40,6 +40,10 @@ Functions
 
 .. autofunction:: calibrate_dp_mechanism
 
+.. autofunction:: calibrate_gdp_mechanism
+
+.. autofunction:: calibrate_tpr_fpr_mechanism
+
 Analytical Gaussian Mechanism
 -----------------------------
 
@@ -75,6 +79,12 @@ Classes
    :members:
    :undoc-members:
    :show-inheritance:
+
+.. autoclass:: GdpAccountant
+   :members:
+
+.. autoclass:: TprFprAccountant
+   :members:
 
 Exceptions
 ----------
