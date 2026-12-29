@@ -359,7 +359,7 @@ class RdpPrivacyAccountantTest(
     sigma = rdp_privacy_accountant._effective_gaussian_noise_multiplier(event)
     multi_sigmas = list(sigmas) + [sigmas[1]] * 2
     expected = sum(s**-2 for s in multi_sigmas) ** -0.5
-    self.assertAlmostEqual(sigma, expected)
+    self.assertAlmostEqual(sigma, expected)  # pyrefly: ignore[no-matching-overload]
 
   @parameterized.named_parameters(
       (
