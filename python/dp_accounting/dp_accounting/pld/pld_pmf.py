@@ -812,7 +812,7 @@ def create_pmf_pessimistic_connect_dots(
   # delta_diffs_scaled_v1 = [y_0, y_1, ..., y_{n-1}]
   # where y_i = (delta_{i+1} - delta_i) / (exp(eps_i - eps_{i+1}) - 1)
   # and   y_0 = (1 - delta_1)
-  delta_diffs_scaled_v1 = np.append(1 - deltas[0],
+  delta_diffs_scaled_v1 = np.append(1 - deltas[0],  # pyrefly: ignore[bad-index]
                                     delta_diffs / np.expm1(- epsilon_diffs))
 
   # delta_diffs_scaled_v2 = [z_1, z_2, ..., z_{n-1}, z_n]
@@ -827,7 +827,7 @@ def create_pmf_pessimistic_connect_dots(
   return create_pmf(
       loss_probs=dict(zip(rounded_epsilons, probs)),
       discretization=discretization,
-      infinity_mass=deltas[-1],
+      infinity_mass=deltas[-1],  # pyrefly: ignore[bad-index]
       pessimistic_estimate=True)
 
 
@@ -923,7 +923,7 @@ def create_pmf_pessimistic_connect_dots_fixed_gap(
   probs = np.zeros_like(deltas)
 
   # p_1 = 1 - delta_1 + (delta_2 - delta_1) / (exp(d) - 1),
-  probs[0] = 1 - deltas[0] + delta_diffs[0] / math.expm1(discretization)
+  probs[0] = 1 - deltas[0] + delta_diffs[0] / math.expm1(discretization)  # pyrefly: ignore[bad-index]
 
   # for all i such that 2 <= i <= n-1 : p_i =
   # ((delta_{i+1} - delta_i) - exp(d) * (delta_i - delta_{i-1})) / (exp(d) - 1)
@@ -940,7 +940,7 @@ def create_pmf_pessimistic_connect_dots_fixed_gap(
       loss_probs=dict(
           zip(range(rounded_epsilon_lower, rounded_epsilon_upper + 1), probs)),
       discretization=discretization,
-      infinity_mass=deltas[-1],
+      infinity_mass=deltas[-1],  # pyrefly: ignore[bad-index]
       pessimistic_estimate=True)
 
 
