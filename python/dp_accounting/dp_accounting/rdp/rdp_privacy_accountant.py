@@ -1179,9 +1179,12 @@ class RdpAccountant(privacy_accountant.PrivacyAccountant):
         if self._neighboring_relation == NeighborRel.REPLACE_ONE:
           noise_multiplier /= 2
         if do_compose:
-          self._rdp += count * np.array(
-              [_laplace_rdp(1 / noise_multiplier, a) for a in orders]
-          )
+          if noise_multiplier == 0:
+            self._rdp += np.inf
+          else:
+            self._rdp += count * np.array(
+                [_laplace_rdp(1 / noise_multiplier, a) for a in orders]
+            )
         return None
       case dp_event.RepeatAndSelectDpEvent(
           event=subevent, mean=mean, shape=shape
