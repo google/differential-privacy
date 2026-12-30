@@ -3235,6 +3235,48 @@ class ParallelComposedPrivacyLossDistributionTest(parameterized.TestCase):
     self.assertAlmostEqual(parallel_pld._pmf_remove._infinity_mass, 1e-3)
     self.assertAlmostEqual(parallel_pld.get_delta_for_epsilon(100.0), 1e-3)
 
+  def test_parallel_compose_nested(self):
+    pld_a = privacy_loss_distribution.from_gaussian_mechanism(
+        standard_deviation=1.0, value_discretization_interval=1e-2
+    )
+    pld_b = privacy_loss_distribution.from_laplace_mechanism(
+        parameter=1.0, value_discretization_interval=1e-2
+    )
+    pld_c = privacy_loss_distribution.from_gaussian_mechanism(
+        standard_deviation=0.7,
+        sampling_prob=0.3,
+        value_discretization_interval=1e-2,
+    )
+    nested_pld = privacy_loss_distribution.parallel_compose(
+        [
+            pld_a,
+            privacy_loss_distribution.parallel_compose([pld_b, pld_c], 1e-2),
+        ],
+        1e-2,
+    )
+    flat_pld = privacy_loss_distribution.parallel_compose(
+        [pld_a, pld_b, pld_c], 1e-2
+    )
+    for epsilon in [0.0, 0.5, 1.0, 2.0, 4.0]:
+      self.assertAlmostEqual(
+          nested_pld.get_delta_for_epsilon(epsilon),
+          flat_pld.get_delta_for_epsilon(epsilon),
+      )
+
+  def test_parallel_compose_different_discretization_value_error(self):
+    plds = [
+        privacy_loss_distribution.from_gaussian_mechanism(
+            standard_deviation=1.0, value_discretization_interval=1e-2
+        ),
+        privacy_loss_distribution.from_laplace_mechanism(
+            parameter=1.0, value_discretization_interval=1e-3
+        ),
+    ]
+    with self.assertRaisesRegex(
+        ValueError, 'Discretization intervals are different'
+    ):
+      privacy_loss_distribution.parallel_compose(plds, 1e-2)
+
 
 class IdentityPrivacyLossDistributionTest(parameterized.TestCase):
 

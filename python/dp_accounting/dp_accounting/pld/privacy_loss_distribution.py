@@ -645,6 +645,42 @@ def identity(
   )
 
 
+def _max_delta_pmf(
+    pmfs: Sequence[pld_pmf.PLDPmf], value_discretization_interval: float
+) -> pld_pmf.PLDPmf:
+  """Computes a pessimistic PMF whose delta is at least that of each of `pmfs`.
+
+  Args:
+    pmfs: The pessimistic privacy loss probability mass functions, each with
+      discretization interval `value_discretization_interval`.
+    value_discretization_interval: The discretization interval of the returned
+      PMF.
+
+  Returns:
+    The pessimistic Connect-the-Dots PMF, on the union of the supports of
+    `pmfs`, for the maximum (capped at 1) of their epsilon-hockey stick
+    divergences.
+  """
+  # pylint:disable=protected-access
+  rounded_epsilons = np.unique(np.concatenate([
+      list(pmf._loss_probs)
+      if isinstance(pmf, pld_pmf.SparsePLDPmf)
+      else np.arange(pmf._lower_loss, pmf._lower_loss + pmf.size)
+      for pmf in pmfs
+  ]))
+  # pylint:enable=protected-access
+  epsilons = rounded_epsilons * value_discretization_interval
+  # Pessimistic PMFs can have total mass slightly above 1, which makes their
+  # delta slightly above 1 for small epsilons.
+  deltas = np.minimum(
+      np.max([pmf.get_delta_for_epsilon(epsilons) for pmf in pmfs], axis=0),
+      1.0,
+  )
+  return pld_pmf.create_pmf_pessimistic_connect_dots(
+      value_discretization_interval, rounded_epsilons, deltas
+  )
+
+
 def parallel_compose(
     plds: Sequence[PrivacyLossDistribution],
     value_discretization_interval: float,
@@ -669,36 +705,33 @@ def parallel_compose(
     plds: The pessimistic privacy loss distributions of the mechanisms composed
       in parallel.
     value_discretization_interval: The discretization interval of the returned
-      PLD.
+      PLD. Each of `plds` must have this discretization interval.
 
   Returns:
     A pessimistic PrivacyLossDistribution dominating each of `plds`.
+
+  Raises:
+    ValueError: If the discretization interval of any of `plds` is not
+      `value_discretization_interval`.
   """
-
   # pylint:disable=protected-access
-  def max_delta_pmf(pmfs: Sequence[pld_pmf.PLDPmf]) -> pld_pmf.PLDPmf:
-    rounded_epsilons = np.unique(np.concatenate([
-        list(pmf._loss_probs)
-        if isinstance(pmf, pld_pmf.SparsePLDPmf)
-        else np.arange(pmf._lower_loss, pmf._lower_loss + pmf.size)
-        for pmf in pmfs
-    ]))
-    epsilons = rounded_epsilons * value_discretization_interval
-    # Pessimistic PMFs can have total mass slightly above 1, which makes their
-    # delta slightly above 1 for small epsilons.
-    deltas = np.minimum(
-        np.max([pmf.get_delta_for_epsilon(epsilons) for pmf in pmfs], axis=0),
-        1.0,
-    )
-    return pld_pmf.create_pmf_pessimistic_connect_dots(
-        value_discretization_interval, rounded_epsilons, deltas
-    )
-
-  pmf_remove = max_delta_pmf([pld._pmf_remove for pld in plds])
+  for pld in plds:
+    if pld._pmf_remove._discretization != value_discretization_interval:
+      raise ValueError(
+          'Discretization intervals are different: '
+          f'{pld._pmf_remove._discretization} != '
+          f'{value_discretization_interval}.'
+      )
+  pmf_remove = _max_delta_pmf(
+      [pld._pmf_remove for pld in plds], value_discretization_interval
+  )
   if all(pld._symmetric for pld in plds):
     return PrivacyLossDistribution(pmf_remove)
   return PrivacyLossDistribution(
-      pmf_remove, max_delta_pmf([pld._pmf_add for pld in plds])
+      pmf_remove,
+      _max_delta_pmf(
+          [pld._pmf_add for pld in plds], value_discretization_interval
+      ),
   )
   # pylint:enable=protected-access
 
