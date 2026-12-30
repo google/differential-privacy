@@ -87,6 +87,13 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
           'neighboring_relation must be `ADD_OR_REMOVE_ONE`',
       ),
       (
+          dp_event.ParallelComposedDpEvent(
+              [dp_event.GaussianDpEvent(1.0), dp_event.LaplaceDpEvent(1.0)]
+          ),
+          pld_privacy_accountant.NeighborRel.REPLACE_ONE,
+          _REPLACE_ONE_NOT_ALLOWED_MESSAGE,
+      ),
+      (
           dp_event.RandomAllocationDpEvent(
               dp_event.GaussianDpEvent(2.0), 10, 100
           ),
@@ -166,6 +173,9 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
                                              dp_event.GaussianDpEvent(1.0)),
               dp_event.GaussianDpEvent(2.0),
           ]),
+          dp_event.ParallelComposedDpEvent(
+              [dp_event.GaussianDpEvent(1.0), dp_event.GaussianDpEvent(2.0)]
+          ),
       ],
       neighboring_relation=[
           pld_privacy_accountant.NeighborRel.ADD_OR_REMOVE_ONE,
@@ -259,6 +269,9 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
       dp_event.PoissonSampledDpEvent(0.1, dp_event.GaussianDpEvent(0)),
       dp_event.PoissonSampledDpEvent(0.1, dp_event.LaplaceDpEvent(0)),
       dp_event.MixtureOfGaussiansDpEvent(0, [1, 2], [0.5, 0.5]),
+      dp_event.ParallelComposedDpEvent(
+          [dp_event.GaussianDpEvent(1.0), dp_event.GaussianDpEvent(0)]
+      ),
   )
   def test_additive_noise_mechanisms_with_zero_noise_multiplier(self, event):
     accountant = pld_privacy_accountant.PLDAccountant()
@@ -586,6 +599,21 @@ class PldPrivacyAccountantTest(privacy_accountant_test.PrivacyAccountantTest,
     self.assertEqual(accountant.get_epsilon(0.01), math.inf)
     self.assertEqual(accountant.get_true_positive_rates(0.1), 1)
     self.assertEqual(accountant.get_gdp_parameter_estimate(), math.inf)
+
+  def test_parallel_composed_basic(self):
+    event = dp_event.ParallelComposedDpEvent([
+        dp_event.GaussianDpEvent(noise_multiplier=math.sqrt(3)),
+        dp_event.LaplaceDpEvent(noise_multiplier=1),
+    ])
+    accountant = pld_privacy_accountant.PLDAccountant()
+    accountant.compose(event, 3)
+
+    exact_epsilon = 1
+    expected_delta = 0.31981
+    self.assertAlmostEqual(
+        accountant.get_delta(exact_epsilon), expected_delta, delta=1e-3)
+    self.assertAlmostEqual(
+        accountant.get_epsilon(expected_delta), exact_epsilon, delta=1e-3)
 
 
 if __name__ == '__main__':
