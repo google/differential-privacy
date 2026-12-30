@@ -1,0 +1,200 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Publish dp-accounting to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: dry-run (build and validate only) or publish (stage to OSS Exit Gate)."
+        required: false
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - publish
+
+permissions: {}
+
+concurrency:
+  group: dp-accounting-pypi-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build dp-accounting distributions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Build and verify dp-accounting sdist and wheel
+        working-directory: python/dp_accounting
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/build-venv"
+          "${RUNNER_TEMP}/build-venv/bin/pip" install --quiet --upgrade pip build twine
+          "${RUNNER_TEMP}/build-venv/bin/python" -m build --outdir dist
+          "${RUNNER_TEMP}/build-venv/bin/twine" check dist/*
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dp-accounting-dist
+          path: python/dp_accounting/dist/*
+
+  publish:
+    name: Publish dp-accounting via OSS Exit Gate
+    needs: build
+    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'google/differential-privacy' &&
+      (
+        (github.event_name == 'release' && !github.event.release.prerelease) ||
+        (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
+      )
+    permissions:
+      id-token: write
+    timeout-minutes: 30
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dp-accounting-dist
+          path: dist
+
+      - name: Set up Python (for isolated publish tooling)
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate distributions and extract version (before auth)
+        id: eg_meta
+        shell: bash
+        env:
+          DIST_GLOB: "dist/*"
+          EXPECTED_PKG: "dp-accounting"
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/eg-venv"
+          "${RUNNER_TEMP}/eg-venv/bin/pip" install --quiet --upgrade pip twine packaging
+          "${RUNNER_TEMP}/eg-venv/bin/twine" check dist/*
+
+          pkg_version="$("${RUNNER_TEMP}/eg-venv/bin/python" - <<'PY'
+          import glob, os
+          from packaging.utils import (
+              canonicalize_name,
+              parse_sdist_filename,
+              parse_wheel_filename,
+          )
+
+          expected = canonicalize_name(os.environ["EXPECTED_PKG"])
+          files = sorted(f for f in glob.glob(os.environ["DIST_GLOB"]) if os.path.isfile(f))
+          assert files, "No distribution files found in dist/"
+
+          versions = set()
+          for fp in files:
+              fn = os.path.basename(fp)
+              if fn.endswith(".whl"):
+                  name, ver, _, _ = parse_wheel_filename(fn)
+              elif fn.endswith((".tar.gz", ".zip")):
+                  name, ver = parse_sdist_filename(fn)
+              else:
+                  raise AssertionError(f"Unexpected file in dist/: {fn}")
+              assert canonicalize_name(name) == expected, (
+                  f"Unexpected package name {name!r} in {fn} (expected {expected!r})"
+              )
+              versions.add(str(ver))
+
+          assert len(versions) == 1, f"Expected 1 version in dist/, got {versions}"
+          print(next(iter(versions)))
+          PY
+          )"
+          echo "version=${pkg_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Authenticate to Google Cloud (OSS Exit Gate)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: "projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github"
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage distributions and upload release manifest
+        shell: bash
+        env:
+          PKG_NAME: "dp-accounting"
+          PKG_VERSION: ${{ steps.eg_meta.outputs.version }}
+          AR_PROJECT: "oss-exit-gate-prod"
+          AR_LOCATION: "us"
+          AR_REPO: "differential-privacy--pypi"
+          AR_REPO_URL: "https://us-python.pkg.dev/oss-exit-gate-prod/differential-privacy--pypi/"
+          MANIFEST_BUCKET: "gs://oss-exit-gate-prod-projects-bucket/differential-privacy/pypi/manifests"
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          umask 077
+          manifest="${RUNNER_TEMP}/manifest-${PKG_NAME}-${PKG_VERSION}-${RUN_ID}-${RUN_ATTEMPT}.json"
+          trap 'rm -f "${manifest}"' EXIT
+
+          existing_pkg="$(gcloud artifacts packages list \
+            --project="${AR_PROJECT}" --location="${AR_LOCATION}" --repository="${AR_REPO}" \
+            --format=json | jq -r --arg pkg "${PKG_NAME}" \
+              '.[] | select(.name == $pkg or (.name | endswith("/packages/" + $pkg)) or (.name | endswith("/packages/" + ($pkg | @uri)))) | .name')"
+          if [ -n "${existing_pkg}" ]; then
+            existing_ver="$(gcloud artifacts versions list \
+              --project="${AR_PROJECT}" --location="${AR_LOCATION}" --repository="${AR_REPO}" \
+              --package="${PKG_NAME}" --format=json | jq -r --arg ver "${PKG_VERSION}" \
+                '.[] | select(.name == $ver or (.name | endswith("/versions/" + $ver)) or (.name | endswith("/versions/" + ($ver | @uri)))) | .name')"
+            if [ -n "${existing_ver}" ]; then
+              gcloud artifacts versions delete "${PKG_VERSION}" \
+                --project="${AR_PROJECT}" --location="${AR_LOCATION}" --repository="${AR_REPO}" \
+                --package="${PKG_NAME}" --quiet
+            fi
+          fi
+
+          access_token="$(gcloud auth print-access-token)"
+          if [ -z "${access_token}" ]; then
+            echo "::error::Failed to obtain OAuth access token from gcloud."
+            exit 1
+          fi
+          echo "::add-mask::${access_token}"
+
+          TWINE_USERNAME="oauth2accesstoken" \
+          TWINE_PASSWORD="${access_token}" \
+          TWINE_NON_INTERACTIVE=1 \
+            "${RUNNER_TEMP}/eg-venv/bin/twine" upload \
+              --repository-url "${AR_REPO_URL}" \
+              dist/*
+
+          jq -n --arg name "${PKG_NAME}" --arg ver "${PKG_VERSION}" \
+            '{publish_all: false, publishing_groups: [{packages: [{name: $name, version: $ver}]}]}' \
+            > "${manifest}"
+          gcloud storage cp --if-generation-match=0 "${manifest}" \
+            "${MANIFEST_BUCKET}/manifest-${PKG_NAME}-${PKG_VERSION}-${RUN_ID}-${RUN_ATTEMPT}.json"
