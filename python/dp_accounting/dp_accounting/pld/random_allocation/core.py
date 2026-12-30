@@ -72,12 +72,10 @@ def realization_remove_base_distributions(
   # come first for DOMINATES, but dual derivation must come first for
   # IS_DOMINATED.
   if bound_type == definitions.BoundType.DOMINATES:
-    # Avoid inflating the grid when the target is finer than the original one.
-    effective_disc = max(realization.step, loss_discretization)
     coarsened_base = distributions.rediscretize_dist(
         dist=realization,
         tail_truncation=tail_truncation,
-        loss_discretization=effective_disc,
+        loss_discretization=loss_discretization,
         spacing_type=definitions.SpacingType.LINEAR,
         bound_type=bound_type,
     )
@@ -95,8 +93,6 @@ def realization_remove_base_distributions(
   # plain DenseDiscreteDist rediscretization route unconditionally.
   dual_realization = utils.calc_pld_dual(realization)
   neg_dual_linear = utils.negate_reverse_linear_distribution(dual_realization)
-  # Avoid inflating the grid when the target is finer than the original one.
-  effective_disc = max(realization.step, loss_discretization)
   lower_realization_input = distributions.DenseDiscreteDist(
       x_min=realization.x_min,
       step=realization.step,
@@ -107,7 +103,7 @@ def realization_remove_base_distributions(
   lower_base_dist = distributions.rediscretize_dist(
       dist=lower_realization_input,
       tail_truncation=tail_truncation,
-      loss_discretization=effective_disc,
+      loss_discretization=loss_discretization,
       spacing_type=definitions.SpacingType.LINEAR,
       bound_type=bound_type,
   )
@@ -115,7 +111,7 @@ def realization_remove_base_distributions(
   neg_dual_dist = distributions.rediscretize_dist(
       dist=neg_dual_linear,
       tail_truncation=tail_truncation,
-      loss_discretization=effective_disc,
+      loss_discretization=loss_discretization,
       spacing_type=definitions.SpacingType.LINEAR,
       bound_type=bound_type,
   )
@@ -145,12 +141,10 @@ def realization_add_base_distribution(
       One ADD loss factor aligned to the requested linear grid.
 
   """
-  # Avoid inflating the grid when the target is finer than the original one.
-  effective_disc = max(realization.step, loss_discretization)
   coarsened = distributions.rediscretize_dist(
       dist=realization,
       tail_truncation=tail_truncation,
-      loss_discretization=effective_disc,
+      loss_discretization=loss_discretization,
       spacing_type=definitions.SpacingType.LINEAR,
       bound_type=bound_type,
   )
